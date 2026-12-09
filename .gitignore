@@ -1,8 +1,90 @@
+# Rust / Cargo
 /target/
+**/*.rs.bk
+*.pdb
+
+# Test artifacts and demos
 /.demo/
-/local.properties
+/.qr-test/
 *.invite
+*.bin
+result.json
+*-test-result.json
+# Keep QR test script
+!scripts/*.ps1
+
+# IDE / Editor
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+
+# Android
 /apps/android/.gradle/
 /apps/android/app/build/
 /apps/android/build/
 /apps/android/local.properties
+/apps/android/.cxx/
+/apps/android/captures/
+/apps/android/*.iml
+/apps/android/*.apk
+/apps/android/*.ap_
+/apps/android/*.aab
+/apps/android/native/target/
+
+# Android NDK
+*.so
+*.o
+*.a
+
+# Gradle
+.gradle/
+build/
+gradle-app.setting
+!gradle-wrapper.jar
+.gradletasknamecache
+
+# Windows
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+*.stackdump
+
+# Temporary files
+*.tmp
+*.temp
+*.log
+*.bak
+*.swp
+*.swo
+
+# Private keys and secrets
+*.pem
+*.key
+*.p12
+*.pfx
+credentials.json
+secrets.json
+
+# Build artifacts (target/ already ignored above)
+# Note: Cargo.lock is tracked for reproducible builds
+
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# Linux
+*~
+.directory
+
+# Profiling
+*.prof
+*.profdata
+perf.data*
+
+# Documentation build
+/book/

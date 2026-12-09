@@ -25,6 +25,17 @@ gradle -p apps/android :app:assembleDebug
 adb -d install -r apps/android/app/build/outputs/apk/debug/app-debug.apk
 ```
 
+## Receive on Windows
+
+Run `cargo run --locked -p nexrelay-desktop` to open the Receive screen. Enter the Windows IPv4 address on the phone's hotspot, choose a new save location, and select **Start receiving**. Scan the five-minute QR in NexRelay Sender on Android. After the transfer, Windows shows the byte count and the saved path. The Windows receiver uses UDP port 46271.
+
+On the Windows GNU development toolchain, use LLVM-MinGW's Clang and LLD for the desktop executable. With LLVM-MinGW on PATH, run:
+
+```powershell
+cargo rustc --locked -p nexrelay-desktop -- -C linker=x86_64-w64-mingw32-clang -C link-self-contained=yes -C link-arg=-fuse-ld=lld
+.\target\debug\nexrelay-desktop.exe
+```
+
 ## Try a Windows loopback transfer
 
 In a private working directory, open two terminals. From the first terminal run:

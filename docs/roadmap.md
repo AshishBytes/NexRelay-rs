@@ -27,6 +27,10 @@ Windows x64 with Rust 1.100.1 and the GNU host toolchain. The locked workspace i
 
 `cargo build --locked -p nexrelay` built the Windows receiver. `scripts/build-android.ps1` built the release native CLI and JNI library with Android NDK r30. ELF inspection confirmed AArch64 and the exported Kotlin sender entry point. The Android application targets the authorized Nord AC2001 (API 31) for the one-way physical transfer check.
 
+### Windows Receive screen
+
+The egui/WGPU app shows the existing QR invitation and reports receipt after the transfer engine publishes the file. On the development host, Windows GNU with LLVM-MinGW and LLD passed workspace compilation, all 10 tests, Clippy and formatting. The GNU default linker produced a startup access violation for the desktop binary. The README documents the verified LLVM-MinGW link settings.
+
 ### 2026-12-09 · M1 Physical Hotspot Acceptance - PASSED
 
 **Test Environment:**
