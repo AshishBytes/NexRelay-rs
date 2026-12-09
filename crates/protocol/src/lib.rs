@@ -11,6 +11,63 @@ pub const SERVER_NAME: &str = "receiver.nexrelay.invalid";
 pub const SECRET_LEN: usize = 32;
 pub const INVITE_LIMIT: usize = 8192;
 pub const RECEIVED: &[u8] = b"stored";
+pub const SHARE_ALPN: &[u8] = b"nexrelay/share/1";
+pub const PAIR_ALPN: &[u8] = b"nexrelay/pair/1";
+pub const SHARE_SERVICE: &str = "_nexrelay._udp.local.";
+pub const SHARE_PORT: u16 = 46272;
+pub const FRAME_LIMIT: usize = 32768;
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Peer {
+    pub name: String,
+    pub certificate: Vec<u8>,
+}
+
+impl Peer {
+    pub fn validate(&self) -> Result<()> {
+        ensure!(
+            !self.name.trim().is_empty()
+                && self.name.len() <= 96
+                && !self.name.chars().any(char::is_control),
+            "invalid device name"
+        );
+        ensure!(
+            !self.certificate.is_empty() && self.certificate.len() <= 2048,
+            "invalid device certificate"
+        );
+        Ok(())
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "kind", deny_unknown_fields)]
+pub enum Share {
+    Probe,
+    Text { text: String },
+    File { name: String },
+}
+
+impl Share {
+    pub fn validate(&self) -> Result<()> {
+        match self {
+            Self::Probe => {}
+            Self::Text { text } => ensure!(
+                !text.trim().is_empty() && text.len() <= 4096,
+                "text must contain 1–4096 bytes"
+            ),
+            Self::File { name } => ensure!(
+                !name.trim().is_empty()
+                    && name.len() <= 255
+                    && !name
+                        .chars()
+                        .any(|c| c.is_control() || matches!(c, '/' | '\\')),
+                "invalid display filename"
+            ),
+        }
+        Ok(())
+    }
+}
 
 // The invitation is a bearer credential. Avoid Debug and Display.
 #[derive(Serialize, Deserialize)]

@@ -25,9 +25,11 @@ gradle -p apps/android :app:assembleDebug
 adb -d install -r apps/android/app/build/outputs/apk/debug/app-debug.apk
 ```
 
-## Receive on Windows
+## Share from Android to the Windows inbox
 
-Run `cargo run --locked -p nexrelay-desktop` to open the Receive screen. Enter the Windows IPv4 address on the phone's hotspot, choose a new save location, and select **Start receiving**. Scan the five-minute QR in NexRelay Sender on Android. After the transfer, Windows shows the byte count and the saved path. The Windows receiver uses UDP port 46271.
+Run `cargo run --locked -p nexrelay-desktop` to open Inbox. Use **Add device** on both devices, enter the Windows IPv4 address on the local network, and scan the QR. Confirm the pairing on Android and approve the phone in Inbox. After pairing, launch NexRelay from Android’s Share menu and select **My PC**. The Windows app must be open to receive.
+
+Inbox entries and received files live under `%LOCALAPPDATA%\NexRelay`. Pairing persists on both devices. Use **Forget device** on either side to remove its trust record. Use the [restart and offline hotspot procedure](docs/trusted-sharing.md) to verify the flow on the Nord.
 
 On the Windows GNU development toolchain, use LLVM-MinGW's Clang and LLD for the desktop executable. With LLVM-MinGW on PATH, run:
 

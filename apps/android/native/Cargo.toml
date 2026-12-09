@@ -13,3 +13,4 @@ jni = { version = "0.21", default-features = false }
 nexrelay-protocol.workspace = true
 nexrelay-transfer.workspace = true
 tokio.workspace = true
+serde_json.workspace = true

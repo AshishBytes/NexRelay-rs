@@ -2,6 +2,8 @@
 
 ## Android app to Windows over QR
 
+This section describes the standalone sender APK from the initial hotspot milestone. For the current APK and Windows Inbox, use [trusted sharing acceptance](trusted-sharing.md).
+
 Build and install the debug sender APK using the README. Build the desktop receiver with `cargo build --locked -p nexrelay`. Join Windows to the phone's Wi-Fi hotspot. Start NexRelay Sender on the phone and keep the USB debugging cable attached. Use PowerShell 7 to launch the local acceptance runner, substituting the Windows Wi-Fi IPv4 address.
 
 ```powershell

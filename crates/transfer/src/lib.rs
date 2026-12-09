@@ -24,6 +24,8 @@ use tokio::{
     time::timeout,
 };
 
+pub mod trusted;
+
 pub const SESSION_LIFETIME: Duration = Duration::from_secs(300);
 const BUFFER: usize = 64 * 1024;
 

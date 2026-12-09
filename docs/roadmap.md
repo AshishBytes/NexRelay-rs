@@ -31,6 +31,12 @@ Windows x64 with Rust 1.100.1 and the GNU host toolchain. The locked workspace i
 
 The egui/WGPU app shows the existing QR invitation and reports receipt after the transfer engine publishes the file. On the development host, Windows GNU with LLVM-MinGW and LLD passed workspace compilation, all 10 tests, Clippy and formatting. The GNU default linker produced a startup access violation for the desktop binary. The README documents the verified LLVM-MinGW link settings.
 
+### Trusted sharing and Inbox
+
+`cargo check --workspace --offline`, `cargo test --workspace --locked`, and `cargo clippy --workspace --all-targets --locked -- -D warnings` passed on Windows GNU with LLVM-MinGW and LLD. The suite ran 11 tests, including pairing, reconstruction of both identities and a new authenticated file session on a different local port. The same test verifies rejection of an unpaired sender. The Windows build launched and initialized the inbox database. The ARM64 JNI release build and Gradle debug APK build passed.
+
+ADB listed no phone during verification. The physical restart, hotspot rediscovery, Android Share chooser, and inbox persistence checks on the Nord are pending. Follow the [trusted sharing acceptance procedure](trusted-sharing.md).
+
 ### 2026-12-09 · M1 Physical Hotspot Acceptance - PASSED
 
 **Test Environment:**

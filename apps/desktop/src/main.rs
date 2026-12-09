@@ -1,7 +1,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 #[cfg(windows)]
-mod receive;
+mod inbox;
 
 #[cfg(windows)]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -19,7 +19,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     eframe::run_native(
         "NexRelay",
         options,
-        Box::new(move |_| Ok(Box::new(receive::ReceiveScreen::new(runtime)))),
+        Box::new(move |_| Ok(Box::new(inbox::Inbox::new(runtime)?))),
     )?;
     Ok(())
 }
