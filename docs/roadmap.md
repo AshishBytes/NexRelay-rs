@@ -26,3 +26,52 @@ Physical sign-off requires the [hotspot acceptance procedure](hotspot-test.md). 
 Windows x64 with Rust 1.100.1 and the GNU host toolchain. The locked workspace includes the Android JNI adapter and Windows QR encoder. `cargo check --workspace`, `cargo test --workspace`, `cargo test --workspace --locked`, `cargo fmt --all -- --check` and `cargo clippy --workspace --all-targets --locked -- -D warnings` passed. The suite ran two protocol and eight transfer tests. The destination-collision test checks that staging data is removed even while the caller retains the publication error.
 
 `cargo build --locked -p nexrelay` built the Windows receiver. `scripts/build-android.ps1` built the release native CLI and JNI library with Android NDK r30. ELF inspection confirmed AArch64 and the exported Kotlin sender entry point. The Android application targets the authorized Nord AC2001 (API 31) for the one-way physical transfer check.
+
+### 2026-12-09 · M1 Physical Hotspot Acceptance - PASSED
+
+**Test Environment:**
+- **Device:** OnePlus Nord AC2001 (Android API 31, ARM64)
+- **Windows:** Windows 11 Home Single Language
+- **Network:** Shared Wi-Fi network (10.155.216.x subnet)
+- **Mobile Data:** Disabled on Android
+- **Internet Access:** Offline (confirmed via connectivity test)
+- **Connection:** USB debugging maintained throughout
+
+**Android to Windows Transfer:**
+- **Result:** ✓ PASSED
+- **Bytes Transferred:** 1,114,112
+- **Source (Android):** `ebea9d6896e3dcb22f043541d8ac5e42adb4bf24a274995cea16aecc66c2a63c`
+- **Destination (Windows):** `ebea9d6896e3dcb22f043541d8ac5e42adb4bf24a274995cea16aecc66c2a63c`
+- **Receipt:** Confirmed by receiver
+- **Peer Address:** 10.155.216.103:dynamic
+
+**Windows to Android Transfer:**
+- **Result:** ✓ PASSED
+- **Bytes Transferred:** 131,073
+- **Source (Windows):** `01b8f798997415c739ed80f2b6998f474d547139197140f9edfcfc9bf3223957`
+- **Destination (Android):** `01b8f798997415c739ed80f2b6998f474d547139197140f9edfcfc9bf3223957`
+- **Receipt:** Confirmed by receiver
+- **Peer Address:** 10.155.216.240:46271
+
+**Credential Rejection Test:**
+- **Result:** ✓ PASSED
+- **Method:** Corrupted invitation secret (first 8 characters replaced)
+- **Outcome:** Authentication failed, no destination file created
+- **Security:** Verified that invalid credentials do not create files
+
+**M1 Acceptance Criteria:**
+- ✓ Fresh invitation per session
+- ✓ Single file transfer working
+- ✓ Explicit local destination honored
+- ✓ Both transfer directions verified
+- ✓ Native CLI harness on both platforms
+- ✓ SHA-256 hashes independently verified and match
+- ✓ Receipts confirmed on both sides
+- ✓ Credential rejection working (security validated)
+- ✓ Offline operation confirmed (no internet access)
+
+**Test Evidence:** Detailed results saved to `.demo/hotspot-test-result.json`
+
+**Remaining Device Checks:** None for M1. All acceptance criteria met.
+
+**M1 Status:** ✓ COMPLETE - Native CLI harness verified on physical devices with offline hotspot operation.
