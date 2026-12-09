@@ -411,6 +411,8 @@ class RelayEngine(private val context: Context) {
             onFinished?.invoke(false, errorMessage)
             return
         }
+        val targetPeer = peerName.ifBlank { "My PC" }
+        val rowId = store.insertInbox(url, targetPeer, null, "text", "sent", url.length.toLong(), "sending")
         val tid = nextTransferId.getAndIncrement()
         activeTransferId = tid
         activeTransferLabel = "Sending download link…"
@@ -419,7 +421,7 @@ class RelayEngine(private val context: Context) {
         Thread {
             withMulticastLock {
                 var ok = true
-                var detail = "Download link sent to ${peerName.ifBlank { "My PC" }}."
+                var detail = "Download link sent to $targetPeer."
                 try {
                     val obj = JSONObject()
                         .put("kind", "DownloadHandoff")
@@ -442,10 +444,12 @@ class RelayEngine(private val context: Context) {
                         lastSeenMs = System.currentTimeMillis()
                     }
                     store.insertDownloadHandoff("sent", url, filename, bytesDone, totalBytes, resumable, "handed_off")
+                    store.updateInboxReceipt(rowId, "delivered", null)
                 } catch (e: Exception) {
                     ok = false
                     detail = e.message ?: "Could not send download link."
                     errorMessage = detail
+                    store.updateInboxReceipt(rowId, "failed", detail)
                 } finally {
                     if (activeTransferId == tid) {
                         activeTransferId = 0L
@@ -647,7 +651,9 @@ class RelayEngine(private val context: Context) {
             val bytesDone = obj.optLong("bytes_done", 0L)
             val totalBytes = if (obj.isNull("total_bytes")) null else obj.optLong("total_bytes")
             val resumable = obj.optBoolean("resumable", false)
+            val targetPeer = peerName.ifBlank { "My PC" }
             store.insertDownloadHandoff("received", url, filename, bytesDone, totalBytes, resumable, "received_handoff")
+            store.insertInbox(url, targetPeer, null, "text", "received", url.length.toLong(), "delivered")
             postIncomingNotification("Download handed off", filename ?: url)
             notifyObservers()
         }

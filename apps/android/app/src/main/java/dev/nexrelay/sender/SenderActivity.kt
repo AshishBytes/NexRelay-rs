@@ -554,6 +554,10 @@ class SenderActivity : Activity() {
                 }
                 val btnRow = LinearLayout(this@SenderActivity).apply { orientation = LinearLayout.HORIZONTAL }
                 btnRow.addView(makePrimaryButton("Send to $peerName") {
+                    if (engine.peerJson == null) {
+                        engine.sendFiles(pendingShareUris)
+                        return@makePrimaryButton
+                    }
                     val toSend = pendingShareUris
                     pendingShareUris = emptyList()
                     forceRebuild = true
@@ -619,6 +623,10 @@ class SenderActivity : Activity() {
             actionRow.addView(makePrimaryButton("Send") {
                 val text = noteDraft.trim()
                 if (text.isNotEmpty()) {
+                    if (engine.peerJson == null) {
+                        engine.sendTextItem("Text", text)
+                        return@makePrimaryButton
+                    }
                     noteDraft = ""
                     pendingShareText = null
                     workspaceComposerEdit?.setText("")
@@ -1156,6 +1164,16 @@ class SenderActivity : Activity() {
                 val url = dlUrlDraft.trim()
                 if (url.isNotEmpty()) {
                     val filename = dlNameDraft.trim().ifEmpty { null }
+                    if (engine.peerJson == null) {
+                        engine.sendDownloadHandoff(
+                            url = url,
+                            filename = filename,
+                            bytesDone = 0L,
+                            totalBytes = null,
+                            resumable = false
+                        )
+                        return@makePrimaryButton
+                    }
                     dlUrlDraft = ""
                     dlNameDraft = ""
                     forceRebuild = true
