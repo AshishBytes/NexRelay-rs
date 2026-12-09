@@ -1,0 +1,38 @@
+plugins {
+    id 'com.android.application' version '8.6.1'
+    id 'org.jetbrains.kotlin.android' version '1.9.24'
+}
+
+android {
+    namespace 'dev.nexrelay.sender'
+    compileSdk 35
+    buildToolsVersion '35.0.0'
+    ndkVersion '30.0.16248370'
+    kotlinOptions { jvmTarget = '1.8' }
+    if (System.getenv('ANDROID_NDK_HOME')) {
+        ndkPath System.getenv('ANDROID_NDK_HOME')
+    }
+    defaultConfig {
+        applicationId 'dev.nexrelay.sender'
+        minSdk 24
+        targetSdk 35
+        versionCode 1
+        versionName '0.1'
+        ndk { abiFilters 'arm64-v8a' }
+    }
+    sourceSets.main.jniLibs.srcDirs = ["$buildDir/rust-libs"]
+}
+
+def stageRust = tasks.register('stageRust', Copy) {
+    def library = rootProject.file('../../target/aarch64-linux-android/release/libnexrelay_android.so')
+    inputs.file(library)
+    from library
+    into layout.buildDirectory.dir('rust-libs/arm64-v8a')
+}
+tasks.named('preBuild') { dependsOn stageRust }
+
+dependencies {
+    implementation 'com.journeyapps:zxing-android-embedded:4.3.0'
+    // CaptureManager uses AndroidX Core for runtime camera permissions.
+    implementation 'androidx.core:core:1.13.1'
+}

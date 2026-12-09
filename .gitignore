@@ -1,0 +1,8 @@
+/target/
+/.demo/
+/local.properties
+*.invite
+/apps/android/.gradle/
+/apps/android/app/build/
+/apps/android/build/
+/apps/android/local.properties
