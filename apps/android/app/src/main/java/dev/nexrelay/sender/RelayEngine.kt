@@ -7,6 +7,8 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
@@ -44,7 +46,6 @@ class RelayEngine(private val context: Context) {
     @Volatile var reachableRttMs: Long? = null; private set
     @Volatile var lastSeenMs: Long = 0L; private set
     @Volatile var probeError: String = ""; private set
-    @Volatile var statusMessage: String = ""; private set
     @Volatile var errorMessage: String = ""; private set
 
     @Volatile var activeTransferId: Long = 0L; private set
@@ -53,13 +54,19 @@ class RelayEngine(private val context: Context) {
     @Volatile var activeTotal: Long = 0L; private set
     @Volatile var windowFocused: Boolean = false; private set
 
-    data class Receipt(val label: String, val ok: Boolean, val detail: String)
-    val receipts = mutableListOf<Receipt>()
     @Volatile var lastSharedClipText: String? = null
 
     init {
         ensureChannels()
+        store.markStaleSendingAsFailed()
         reloadPeer()
+    }
+
+    fun clearError() {
+        if (errorMessage.isNotEmpty()) {
+            errorMessage = ""
+            notifyObservers()
+        }
     }
 
     fun addObserver(cb: () -> Unit) {
@@ -236,7 +243,6 @@ class RelayEngine(private val context: Context) {
         lastSeenMs = 0L
         probeError = ""
         reloadPeer()
-        statusMessage = "Device removed from local trust."
         notifyObservers()
     }
 
@@ -248,11 +254,17 @@ class RelayEngine(private val context: Context) {
     }
 
     fun sendFiles(uris: List<Uri>, onFinished: ((Boolean, String) -> Unit)? = null) {
+        if (uris.isEmpty()) return
         val pj = peerJson ?: run {
             errorMessage = "Pair a PC under Devices first."
             notifyObservers()
             onFinished?.invoke(false, errorMessage)
             return
+        }
+        val targetPeer = peerName.ifBlank { "My PC" }
+        val rowIds = uris.map { uri ->
+            val (displayName, approxSize) = queryUriMeta(uri)
+            store.insertInbox(displayName, targetPeer, null, "file", "sent", approxSize, "sending")
         }
         val tid = nextTransferId.getAndIncrement()
         activeTransferId = tid
@@ -266,11 +278,16 @@ class RelayEngine(private val context: Context) {
             withMulticastLock {
                 var allOk = true
                 var summary = "Delivered and receipt confirmed."
+                var currentIdx = 0
                 try {
                     val idJson = identityJson()
                     val hint = effectiveHintIp()
                     for ((idx, uri) in uris.withIndex()) {
+                        currentIdx = idx
+                        val rowId = rowIds[idx]
                         val (name, tempFile, size) = stageUriToTemp(uri)
+                        store.updateInboxFileInfo(rowId, name, size)
+                        saveImageThumbnailIfApplicable(rowId, name, tempFile)
                         try {
                             activeTransferLabel = if (uris.size > 1) {
                                 "Sending $name (${idx + 1}/${uris.size})"
@@ -297,23 +314,17 @@ class RelayEngine(private val context: Context) {
                                 reachableIp = ip
                                 lastSeenMs = System.currentTimeMillis()
                             }
-                            store.insertInbox(name, peerName, null, "file", "sent", size, "confirmed")
-                            synchronized(receipts) {
-                                receipts.add(0, Receipt("Sent $name", true, "Confirmed (${formatBytes(size)})"))
-                                if (receipts.size > 20) receipts.removeLast()
-                            }
+                            store.updateInboxReceipt(rowId, "delivered", null)
+                            notifyObservers()
                         } finally {
                             tempFile.delete()
                         }
                     }
-                    statusMessage = summary
                 } catch (e: Exception) {
                     allOk = false
                     summary = e.message ?: "Send failed."
-                    errorMessage = summary
-                    synchronized(receipts) {
-                        receipts.add(0, Receipt(activeTransferLabel, false, summary))
-                        if (receipts.size > 20) receipts.removeLast()
+                    for (i in currentIdx until rowIds.size) {
+                        store.updateInboxReceipt(rowIds[i], "failed", summary)
                     }
                 } finally {
                     if (activeTransferId == tid) {
@@ -334,6 +345,9 @@ class RelayEngine(private val context: Context) {
             onFinished?.invoke(false, errorMessage)
             return
         }
+        val targetPeer = peerName.ifBlank { "My PC" }
+        val inboxKind = if (kind == "Clipboard") "clipboard" else "text"
+        val rowId = store.insertInbox(text, targetPeer, null, inboxKind, "sent", text.length.toLong(), "sending")
         val tid = nextTransferId.getAndIncrement()
         activeTransferId = tid
         activeTransferLabel = if (kind == "Clipboard") "Sending clipboard…" else "Sending note / link…"
@@ -361,26 +375,21 @@ class RelayEngine(private val context: Context) {
                     }
                     if (kind == "Clipboard") {
                         lastSharedClipText = text
-                        store.insertClipboard("sent", text, peerName)
-                        store.insertInbox(text, peerName, null, "clipboard", "sent", text.length.toLong(), "confirmed")
-                    } else {
-                        store.insertInbox(text, peerName, null, "text", "sent", text.length.toLong(), "confirmed")
+                        store.insertClipboard("sent", text, targetPeer)
                     }
-                    synchronized(receipts) {
-                        receipts.add(0, Receipt(activeTransferLabel, true, detail))
-                        if (receipts.size > 20) receipts.removeLast()
-                    }
-                    statusMessage = detail
+                    store.updateInboxReceipt(rowId, "delivered", null)
                 } catch (e: Exception) {
                     ok = false
                     detail = e.message ?: "Send failed."
-                    errorMessage = detail
-                    synchronized(receipts) {
-                        receipts.add(0, Receipt(activeTransferLabel, false, detail))
-                        if (receipts.size > 20) receipts.removeLast()
+                    store.updateInboxReceipt(rowId, "failed", detail)
+                    if (kind == "Clipboard") {
+                        errorMessage = detail
                     }
                 } finally {
-                    if (activeTransferId == tid) activeTransferId = 0L
+                    if (activeTransferId == tid) {
+                        activeTransferId = 0L
+                        activeTransferLabel = ""
+                    }
                     notifyObservers()
                     mainHandler.post { onFinished?.invoke(ok, detail) }
                 }
@@ -388,18 +397,29 @@ class RelayEngine(private val context: Context) {
         }.start()
     }
 
-    fun sendDownloadHandoff(url: String, filename: String?, bytesDone: Long, totalBytes: Long?, resumable: Boolean) {
+    fun sendDownloadHandoff(
+        url: String,
+        filename: String?,
+        bytesDone: Long,
+        totalBytes: Long?,
+        resumable: Boolean,
+        onFinished: ((Boolean, String) -> Unit)? = null
+    ) {
         val pj = peerJson ?: run {
             errorMessage = "Pair a PC under Devices first."
             notifyObservers()
+            onFinished?.invoke(false, errorMessage)
             return
         }
         val tid = nextTransferId.getAndIncrement()
         activeTransferId = tid
-        activeTransferLabel = "Handing off download…"
+        activeTransferLabel = "Sending download link…"
+        errorMessage = ""
         notifyObservers()
         Thread {
             withMulticastLock {
+                var ok = true
+                var detail = "Download link sent to ${peerName.ifBlank { "My PC" }}."
                 try {
                     val obj = JSONObject()
                         .put("kind", "DownloadHandoff")
@@ -422,12 +442,17 @@ class RelayEngine(private val context: Context) {
                         lastSeenMs = System.currentTimeMillis()
                     }
                     store.insertDownloadHandoff("sent", url, filename, bytesDone, totalBytes, resumable, "handed_off")
-                    statusMessage = "Download handed off to $peerName."
                 } catch (e: Exception) {
-                    errorMessage = e.message ?: "Could not hand off download."
+                    ok = false
+                    detail = e.message ?: "Could not send download link."
+                    errorMessage = detail
                 } finally {
-                    if (activeTransferId == tid) activeTransferId = 0L
+                    if (activeTransferId == tid) {
+                        activeTransferId = 0L
+                        activeTransferLabel = ""
+                    }
                     notifyObservers()
+                    mainHandler.post { onFinished?.invoke(ok, detail) }
                 }
             }
         }.start()
@@ -457,6 +482,59 @@ class RelayEngine(private val context: Context) {
                 lastSharedClipText = text
             } catch (_: Exception) {
             }
+        }
+    }
+
+    private fun queryUriMeta(uri: Uri): Pair<String, Long?> {
+        var name = "Shared file"
+        var size: Long? = null
+        try {
+            context.contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+                null,
+                null,
+                null
+            )?.use { c ->
+                if (c.moveToFirst()) {
+                    val nameIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    val sizeIdx = c.getColumnIndex(OpenableColumns.SIZE)
+                    if (nameIdx >= 0) {
+                        val raw = c.getString(nameIdx)
+                            ?.map { if (it.isISOControl() || it == '/' || it == '\\') '_' else it }
+                            ?.joinToString("")
+                            ?.trim()
+                            ?.takeIf { it.isNotBlank() && it != "." && it != ".." }
+                        if (raw != null) name = raw
+                    }
+                    if (sizeIdx >= 0 && !c.isNull(sizeIdx)) {
+                        size = c.getLong(sizeIdx)
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return name to size
+    }
+
+    private fun saveImageThumbnailIfApplicable(rowId: Long, fileName: String, file: File) {
+        val ext = fileName.substringAfterLast('.', "").lowercase()
+        if (ext !in setOf("png", "jpg", "jpeg", "webp", "gif", "heic", "bmp")) return
+        try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, bounds)
+            val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+            val sample = if (maxDim > 256) (maxDim / 192).coerceAtLeast(1) else 1
+            val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+            val bmp = BitmapFactory.decodeFile(file.absolutePath, opts) ?: return
+            try {
+                store.thumbFileFor(rowId).outputStream().use { out ->
+                    bmp.compress(Bitmap.CompressFormat.JPEG, 82, out)
+                }
+            } finally {
+                bmp.recycle()
+            }
+        } catch (_: Exception) {
         }
     }
 
@@ -537,32 +615,26 @@ class RelayEngine(private val context: Context) {
         }
 
         override fun onIncomingFile(displayName: String, savedPath: String, sizeBytes: Long, remoteIp: String) {
-            store.insertInbox(displayName, peerName.ifBlank { "My PC" }, savedPath, "file", "received", sizeBytes, "confirmed")
-            statusMessage = "Received $displayName (${formatBytes(sizeBytes)})"
+            store.insertInbox(displayName, peerName.ifBlank { "My PC" }, savedPath, "file", "received", sizeBytes, "delivered")
             postIncomingNotification("File received", displayName)
             notifyObservers()
         }
 
         override fun onIncomingText(text: String, remoteIp: String) {
-            store.insertInbox(text, peerName.ifBlank { "My PC" }, null, "text", "received", text.length.toLong(), "confirmed")
-            statusMessage = "Received note/link from ${peerName.ifBlank { "My PC" }}"
+            store.insertInbox(text, peerName.ifBlank { "My PC" }, null, "text", "received", text.length.toLong(), "delivered")
             postIncomingNotification("Note / link received", text.take(120))
             notifyObservers()
         }
 
         override fun onIncomingClipboard(text: String, remoteIp: String) {
             store.insertClipboard("received", text, peerName.ifBlank { "My PC" })
-            store.insertInbox(text, peerName.ifBlank { "My PC" }, null, "clipboard", "received", text.length.toLong(), "confirmed")
+            store.insertInbox(text, peerName.ifBlank { "My PC" }, null, "clipboard", "received", text.length.toLong(), "delivered")
             if (isSharedClipboardEnabled()) {
                 if (windowFocused) {
                     applyClipboardToSystem(text)
-                    statusMessage = "Shared clipboard updated from ${peerName.ifBlank { "My PC" }}."
                 } else {
                     store.setPref("pending_clip_apply", text)
-                    statusMessage = "Clipboard received (open NexRelay to sync to system clipboard)."
                 }
-            } else {
-                statusMessage = "Clipboard received from ${peerName.ifBlank { "My PC" }}."
             }
             postIncomingNotification("Clipboard received", text.take(120))
             notifyObservers()
@@ -576,7 +648,6 @@ class RelayEngine(private val context: Context) {
             val totalBytes = if (obj.isNull("total_bytes")) null else obj.optLong("total_bytes")
             val resumable = obj.optBoolean("resumable", false)
             store.insertDownloadHandoff("received", url, filename, bytesDone, totalBytes, resumable, "received_handoff")
-            statusMessage = "Download handoff received: ${filename ?: url}"
             postIncomingNotification("Download handed off", filename ?: url)
             notifyObservers()
         }

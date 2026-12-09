@@ -11,7 +11,7 @@ import java.io.File
 import java.util.UUID
 
 class InboxStore(private val context: Context) :
-    SQLiteOpenHelper(context, "nexrelay.sqlite3", null, 1) {
+    SQLiteOpenHelper(context, "nexrelay.sqlite3", null, 2) {
 
     data class InboxItem(
         val id: Long,
@@ -22,10 +22,12 @@ class InboxStore(private val context: Context) :
         val kind: String,
         val direction: String,
         val sizeBytes: Long?,
-        val receipt: String
+        val receipt: String,
+        val statusDetail: String? = null
     ) {
         val category: String
             get() {
+                if (kind == "clipboard") return "Clipboard"
                 if (filePath != null || kind == "file") {
                     val lower = title.lowercase()
                     val ext = lower.substringAfterLast('.', "")
@@ -82,7 +84,8 @@ class InboxStore(private val context: Context) :
                 kind TEXT NOT NULL DEFAULT 'file',
                 direction TEXT NOT NULL DEFAULT 'received',
                 size_bytes INTEGER,
-                receipt TEXT NOT NULL DEFAULT 'confirmed'
+                receipt TEXT NOT NULL DEFAULT 'confirmed',
+                status_detail TEXT
             )"""
         )
         db.execSQL(
@@ -126,7 +129,11 @@ class InboxStore(private val context: Context) :
         )
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) {
+            db.execSQL("ALTER TABLE inbox ADD COLUMN status_detail TEXT")
+        }
+    }
 
     fun getPref(key: String): String? {
         readableDatabase.rawQuery("SELECT value FROM prefs WHERE key = ?", arrayOf(key)).use { c ->
@@ -148,6 +155,11 @@ class InboxStore(private val context: Context) :
         return File(dir, displayName).absolutePath
     }
 
+    fun thumbFileFor(inboxId: Long): File {
+        val dir = File(context.filesDir, "thumbs").apply { mkdirs() }
+        return File(dir, "$inboxId.jpg")
+    }
+
     fun insertInbox(
         title: String,
         sender: String,
@@ -155,8 +167,9 @@ class InboxStore(private val context: Context) :
         kind: String,
         direction: String,
         sizeBytes: Long?,
-        receipt: String = "confirmed"
-    ) {
+        receipt: String = "confirmed",
+        statusDetail: String? = null
+    ): Long {
         val cv = ContentValues().apply {
             put("title", title)
             put("sender", sender)
@@ -165,14 +178,41 @@ class InboxStore(private val context: Context) :
             put("direction", direction)
             if (sizeBytes != null) put("size_bytes", sizeBytes) else putNull("size_bytes")
             put("receipt", receipt)
+            if (statusDetail != null) put("status_detail", statusDetail) else putNull("status_detail")
         }
-        writableDatabase.insert("inbox", null, cv)
+        return writableDatabase.insert("inbox", null, cv)
+    }
+
+    fun updateInboxReceipt(id: Long, receipt: String, statusDetail: String? = null) {
+        if (id <= 0L) return
+        val cv = ContentValues().apply {
+            put("receipt", receipt)
+            if (statusDetail != null) put("status_detail", statusDetail) else putNull("status_detail")
+        }
+        writableDatabase.update("inbox", cv, "id = ?", arrayOf(id.toString()))
+    }
+
+    fun updateInboxFileInfo(id: Long, title: String, sizeBytes: Long) {
+        if (id <= 0L) return
+        val cv = ContentValues().apply {
+            put("title", title)
+            put("size_bytes", sizeBytes)
+        }
+        writableDatabase.update("inbox", cv, "id = ?", arrayOf(id.toString()))
+    }
+
+    fun markStaleSendingAsFailed() {
+        val cv = ContentValues().apply {
+            put("receipt", "failed")
+            put("status_detail", "Transfer interrupted before completion.")
+        }
+        writableDatabase.update("inbox", cv, "receipt = ?", arrayOf("sending"))
     }
 
     fun listInbox(): List<InboxItem> {
         val out = mutableListOf<InboxItem>()
         readableDatabase.rawQuery(
-            "SELECT id, title, sender, arrived, file_path, kind, direction, size_bytes, receipt FROM inbox ORDER BY id DESC LIMIT 200",
+            "SELECT id, title, sender, arrived, file_path, kind, direction, size_bytes, receipt, status_detail FROM inbox ORDER BY id DESC LIMIT 200",
             null
         ).use { c ->
             while (c.moveToNext()) {
@@ -186,7 +226,8 @@ class InboxStore(private val context: Context) :
                         kind = c.getString(5),
                         direction = c.getString(6),
                         sizeBytes = if (c.isNull(7)) null else c.getLong(7),
-                        receipt = c.getString(8)
+                        receipt = c.getString(8),
+                        statusDetail = c.getString(9)
                     )
                 )
             }
