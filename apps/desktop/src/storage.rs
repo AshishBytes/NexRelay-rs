@@ -38,6 +38,7 @@ pub enum ItemCategory {
     Photo,
     Link,
     Note,
+    Clipboard,
     File,
 }
 
@@ -48,6 +49,7 @@ impl ItemCategory {
             Self::Photo => "Photo",
             Self::Link => "Link",
             Self::Note => "Note",
+            Self::Clipboard => "Clipboard",
             Self::File => "File",
         }
     }
@@ -64,10 +66,14 @@ pub struct InboxItem {
     pub direction: String,
     pub size_bytes: Option<i64>,
     pub receipt: String,
+    pub receipt_detail: Option<String>,
 }
 
 impl InboxItem {
     pub fn category(&self) -> ItemCategory {
+        if self.kind == "clipboard" {
+            return ItemCategory::Clipboard;
+        }
         if self.file.is_some() || self.kind == "file" {
             let lower = self.title.to_ascii_lowercase();
             let ext = Path::new(&lower)
@@ -85,13 +91,46 @@ impl InboxItem {
             } else {
                 ItemCategory::File
             }
+        } else if self.kind == "download" || self.link_url().is_some() {
+            ItemCategory::Link
         } else {
-            let lower = self.title.trim().to_ascii_lowercase();
-            if lower.starts_with("http://") || lower.starts_with("https://") {
-                ItemCategory::Link
-            } else {
-                ItemCategory::Note
+            ItemCategory::Note
+        }
+    }
+
+    pub fn link_url(&self) -> Option<&str> {
+        let trimmed = self.title.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        if lower.starts_with("http://") || lower.starts_with("https://") {
+            return Some(trimmed);
+        }
+        if self.kind == "download" && trimmed.ends_with(')') {
+            for prefix in [" (https://", " (http://"] {
+                if let Some(pos) = lower.rfind(prefix) {
+                    let start = pos + 2;
+                    let end = trimmed.len() - 1;
+                    if start < end {
+                        return Some(&trimmed[start..end]);
+                    }
+                }
             }
+        }
+        None
+    }
+
+    pub fn is_sending(&self) -> bool {
+        self.receipt == "sending"
+    }
+
+    pub fn is_failed(&self) -> bool {
+        self.receipt == "failed"
+    }
+
+    pub fn delivery_status_label(&self) -> &'static str {
+        match self.receipt.as_str() {
+            "sending" => "Sending",
+            "failed" => "Failed",
+            _ => "Delivered",
         }
     }
 }
@@ -121,8 +160,6 @@ pub struct DownloadHandoffEntry {
     pub filename: Option<String>,
     pub bytes_done: i64,
     pub total_bytes: Option<i64>,
-    pub resumable: bool,
-    pub status: String,
     pub created_at: String,
 }
 
@@ -189,6 +226,7 @@ pub fn open_db(root: &Path) -> Result<Connection> {
         ("direction", "TEXT NOT NULL DEFAULT 'received'"),
         ("size_bytes", "INTEGER"),
         ("receipt", "TEXT NOT NULL DEFAULT 'confirmed'"),
+        ("receipt_detail", "TEXT"),
     ] {
         if !existing_cols.iter().any(|c| c == col) {
             db.execute(&format!("ALTER TABLE inbox ADD COLUMN {col} {decl}"), [])?;
@@ -234,7 +272,7 @@ pub fn insert_inbox_item(
     direction: &str,
     size_bytes: Option<i64>,
     receipt: &str,
-) -> Result<()> {
+) -> Result<i64> {
     db.execute(
         "INSERT INTO inbox(title, sender, file, kind, direction, size_bytes, receipt)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -248,12 +286,36 @@ pub fn insert_inbox_item(
             receipt
         ],
     )?;
+    Ok(db.last_insert_rowid())
+}
+
+pub fn update_inbox_receipt(
+    db: &Connection,
+    id: i64,
+    receipt: &str,
+    detail: Option<&str>,
+) -> Result<()> {
+    db.execute(
+        "UPDATE inbox SET receipt = ?1, receipt_detail = ?2 WHERE id = ?3",
+        params![receipt, detail, id],
+    )?;
+    Ok(())
+}
+
+pub fn fail_stale_sending_items(db: &Connection) -> Result<()> {
+    db.execute(
+        "UPDATE inbox
+         SET receipt = 'failed',
+             receipt_detail = COALESCE(receipt_detail, 'Transfer interrupted before completion.')
+         WHERE receipt = 'sending'",
+        [],
+    )?;
     Ok(())
 }
 
 pub fn list_inbox(db: &Connection) -> Result<Vec<InboxItem>> {
     let mut stmt = db.prepare(
-        "SELECT id, title, sender, datetime(arrived, 'localtime'), file, kind, direction, size_bytes, receipt
+        "SELECT id, title, sender, datetime(arrived, 'localtime'), file, kind, direction, size_bytes, receipt, receipt_detail
          FROM inbox ORDER BY id DESC",
     )?;
     let rows = stmt.query_map([], |row| {
@@ -267,6 +329,7 @@ pub fn list_inbox(db: &Connection) -> Result<Vec<InboxItem>> {
             direction: row.get(6)?,
             size_bytes: row.get(7)?,
             receipt: row.get(8)?,
+            receipt_detail: row.get(9)?,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -383,7 +446,7 @@ pub fn insert_download_handoff(
 
 pub fn list_download_handoffs(db: &Connection) -> Result<Vec<DownloadHandoffEntry>> {
     let mut stmt = db.prepare(
-        "SELECT direction, url, filename, bytes_done, total_bytes, resumable, status, datetime(created_at, 'localtime')
+        "SELECT direction, url, filename, bytes_done, total_bytes, datetime(created_at, 'localtime')
          FROM download_handoffs ORDER BY id DESC LIMIT 100",
     )?;
     let rows = stmt.query_map([], |row| {
@@ -393,9 +456,7 @@ pub fn list_download_handoffs(db: &Connection) -> Result<Vec<DownloadHandoffEntr
             filename: row.get(2)?,
             bytes_done: row.get(3)?,
             total_bytes: row.get(4)?,
-            resumable: row.get::<_, i64>(5)? != 0,
-            status: row.get(6)?,
-            created_at: row.get(7)?,
+            created_at: row.get(5)?,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -457,5 +518,103 @@ pub fn format_bytes(bytes: u64) -> String {
         format!("{:.1} KB", b / KB)
     } else {
         format!("{bytes} B")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_item(title: &str, kind: &str, file: Option<&str>, receipt: &str) -> InboxItem {
+        InboxItem {
+            id: 1,
+            title: title.to_string(),
+            sender: "Pixel 8".to_string(),
+            arrived: "2026-12-10 00:00:00".to_string(),
+            file: file.map(PathBuf::from),
+            kind: kind.to_string(),
+            direction: "sent".to_string(),
+            size_bytes: None,
+            receipt: receipt.to_string(),
+            receipt_detail: None,
+        }
+    }
+
+    #[test]
+    fn categorizes_timeline_items_correctly() {
+        assert_eq!(
+            sample_item("Screenshot_2026.png", "file", Some("a.png"), "delivered").category(),
+            ItemCategory::Screenshot
+        );
+        assert_eq!(
+            sample_item("IMG_1234.jpg", "file", Some("b.jpg"), "delivered").category(),
+            ItemCategory::Photo
+        );
+        assert_eq!(
+            sample_item("report.pdf", "file", Some("c.pdf"), "delivered").category(),
+            ItemCategory::File
+        );
+        assert_eq!(
+            sample_item("https://example.com/docs", "text", None, "delivered").category(),
+            ItemCategory::Link
+        );
+        assert_eq!(
+            sample_item("Buy groceries", "text", None, "delivered").category(),
+            ItemCategory::Note
+        );
+        assert_eq!(
+            sample_item("https://example.com", "clipboard", None, "delivered").category(),
+            ItemCategory::Clipboard
+        );
+        let dl = sample_item(
+            "Download: archive.zip (https://example.com/archive.zip)",
+            "download",
+            None,
+            "delivered",
+        );
+        assert_eq!(dl.category(), ItemCategory::Link);
+        assert_eq!(dl.link_url(), Some("https://example.com/archive.zip"));
+    }
+
+    #[test]
+    fn receipt_transitions_and_stale_recovery_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = open_db(dir.path()).unwrap();
+        let id1 = insert_inbox_item(
+            &db,
+            "note.txt",
+            "Pixel 8",
+            None,
+            "file",
+            "sent",
+            Some(12),
+            "sending",
+        )
+        .unwrap();
+        let id2 = insert_inbox_item(
+            &db,
+            "hello",
+            "Pixel 8",
+            None,
+            "text",
+            "sent",
+            Some(5),
+            "sending",
+        )
+        .unwrap();
+
+        update_inbox_receipt(&db, id1, "delivered", None).unwrap();
+        let items = list_inbox(&db).unwrap();
+        assert_eq!(items.len(), 2);
+        let first = items.iter().find(|i| i.id == id1).unwrap();
+        assert_eq!(first.delivery_status_label(), "Delivered");
+        let second = items.iter().find(|i| i.id == id2).unwrap();
+        assert_eq!(second.delivery_status_label(), "Sending");
+
+        fail_stale_sending_items(&db).unwrap();
+        let items_after = list_inbox(&db).unwrap();
+        let second_after = items_after.iter().find(|i| i.id == id2).unwrap();
+        assert_eq!(second_after.delivery_status_label(), "Failed");
+        assert!(second_after.receipt_detail.is_some());
     }
 }

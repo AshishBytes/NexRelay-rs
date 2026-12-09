@@ -130,13 +130,18 @@ pub enum AppEvent {
     DownloadsUpdated,
     TransferProgress {
         id: u64,
+        inbox_id: Option<i64>,
         label: String,
         transferred: u64,
         total: u64,
     },
+    TransferItemUpdated {
+        inbox_id: i64,
+        receipt: String,
+        detail: Option<String>,
+    },
     TransferFinished {
         id: u64,
-        label: String,
         ok: bool,
         detail: String,
     },
@@ -261,7 +266,7 @@ async fn handle_share(
                 "text",
                 "received",
                 Some(text.len() as i64),
-                "confirmed",
+                "delivered",
             )?;
             events.send(AppEvent::InboxUpdated);
             reply.confirm().await
@@ -279,7 +284,7 @@ async fn handle_share(
                 "clipboard",
                 "received",
                 Some(text.len() as i64),
-                "confirmed",
+                "delivered",
             )?;
             events.send(AppEvent::ClipboardArrived(text));
             events.send(AppEvent::ClipboardUpdated);
@@ -322,7 +327,7 @@ async fn handle_share(
                 "download",
                 "received",
                 total_bytes,
-                "confirmed",
+                "delivered",
             )?;
             events.send(AppEvent::DownloadsUpdated);
             events.send(AppEvent::InboxUpdated);
@@ -338,6 +343,7 @@ async fn handle_share(
             let progress: ProgressCallback = Arc::new(move |done, total| {
                 ev_prog.send(AppEvent::TransferProgress {
                     id: tid,
+                    inbox_id: None,
                     label: label_p.clone(),
                     transferred: done,
                     total,
@@ -356,13 +362,12 @@ async fn handle_share(
                 "file",
                 "received",
                 size,
-                "confirmed",
+                "delivered",
             )?;
             let _ = dir.keep();
             events.send(AppEvent::InboxUpdated);
             events.send(AppEvent::TransferFinished {
                 id: tid,
-                label,
                 ok: true,
                 detail: format!("Saved {display_name}"),
             });
@@ -407,7 +412,7 @@ pub fn spawn_send_files(
     runtime: &Runtime,
     peer: Peer,
     hint_ip: Option<Ipv4Addr>,
-    files: Vec<(String, PathBuf)>,
+    files: Vec<(i64, String, PathBuf)>,
     root: PathBuf,
     events: Events,
 ) -> (u64, Arc<AtomicBool>) {
@@ -415,11 +420,13 @@ pub fn spawn_send_files(
     let cancel = Arc::new(AtomicBool::new(false));
     let cancel_c = cancel.clone();
     runtime.spawn(async move {
+        let mut delivered_count = 0usize;
         let res = async {
             let identity: Identity =
                 storage::read_credential("identity")?.context("missing PC identity")?;
             let total_files = files.len();
-            for (idx, (name, path)) in files.into_iter().enumerate() {
+            for (idx, (inbox_id, name, path)) in files.iter().enumerate() {
+                let inbox_id = *inbox_id;
                 let label = if total_files > 1 {
                     format!("Sending {name} ({}/{total_files})", idx + 1)
                 } else {
@@ -430,17 +437,17 @@ pub fn spawn_send_files(
                 let progress: ProgressCallback = Arc::new(move |done, total| {
                     ev_p.send(AppEvent::TransferProgress {
                         id: tid,
+                        inbox_id: Some(inbox_id),
                         label: label_p.clone(),
                         transferred: done,
                         total,
                     });
                 });
-                let size = std::fs::metadata(&path).map(|m| m.len() as i64).ok();
                 let remote = trusted::share_with_options(
                     &identity,
                     &peer,
                     &Share::File { name: name.clone() },
-                    Some(&path),
+                    Some(path),
                     hint_ip,
                     Some(&cancel_c),
                     Some(progress),
@@ -456,16 +463,13 @@ pub fn spawn_send_files(
                     });
                 }
                 let db = storage::open_db(&root)?;
-                storage::insert_inbox_item(
-                    &db,
-                    &name,
-                    &peer.name,
-                    Some(&path),
-                    "file",
-                    "sent",
-                    size,
-                    "confirmed",
-                )?;
+                storage::update_inbox_receipt(&db, inbox_id, "delivered", None)?;
+                delivered_count += 1;
+                events.send(AppEvent::TransferItemUpdated {
+                    inbox_id,
+                    receipt: "delivered".into(),
+                    detail: None,
+                });
                 events.send(AppEvent::InboxUpdated);
             }
             Ok::<_, anyhow::Error>(())
@@ -474,16 +478,33 @@ pub fn spawn_send_files(
         match res {
             Ok(()) => events.send(AppEvent::TransferFinished {
                 id: tid,
-                label: "Send complete".into(),
                 ok: true,
-                detail: "Delivered and receipt confirmed by peer.".into(),
+                detail: "Delivered".into(),
             }),
-            Err(err) => events.send(AppEvent::TransferFinished {
-                id: tid,
-                label: "Send stopped".into(),
-                ok: false,
-                detail: format!("{err:#}"),
-            }),
+            Err(err) => {
+                let detail = if cancel_c.load(Ordering::Relaxed) {
+                    "Transfer cancelled.".to_string()
+                } else {
+                    format!("{err:#}")
+                };
+                if let Ok(db) = storage::open_db(&root) {
+                    for (inbox_id, _, _) in &files[delivered_count..] {
+                        let _ =
+                            storage::update_inbox_receipt(&db, *inbox_id, "failed", Some(&detail));
+                        events.send(AppEvent::TransferItemUpdated {
+                            inbox_id: *inbox_id,
+                            receipt: "failed".into(),
+                            detail: Some(detail.clone()),
+                        });
+                    }
+                }
+                events.send(AppEvent::InboxUpdated);
+                events.send(AppEvent::TransferFinished {
+                    id: tid,
+                    ok: false,
+                    detail,
+                });
+            }
         }
     });
     (tid, cancel)
@@ -494,6 +515,7 @@ pub fn spawn_send_item(
     peer: Peer,
     hint_ip: Option<Ipv4Addr>,
     item: Share,
+    inbox_id: Option<i64>,
     root: PathBuf,
     events: Events,
 ) -> (u64, Arc<AtomicBool>) {
@@ -501,13 +523,6 @@ pub fn spawn_send_item(
     let cancel = Arc::new(AtomicBool::new(false));
     let cancel_c = cancel.clone();
     runtime.spawn(async move {
-        let label = match &item {
-            Share::Clipboard { .. } => "Sending clipboard",
-            Share::DownloadHandoff { .. } => "Handing off download",
-            Share::Text { .. } => "Sending note / link",
-            _ => "Sending item",
-        }
-        .to_string();
         let res = async {
             let identity: Identity =
                 storage::read_credential("identity")?.context("missing PC identity")?;
@@ -532,33 +547,17 @@ pub fn spawn_send_item(
             }
             let db = storage::open_db(&root)?;
             match &item {
-                Share::Text { text } => {
-                    storage::insert_inbox_item(
-                        &db,
-                        text,
-                        &peer.name,
-                        None,
-                        "text",
-                        "sent",
-                        Some(text.len() as i64),
-                        "confirmed",
-                    )?;
-                    events.send(AppEvent::InboxUpdated);
+                Share::Text { .. } => {
+                    if let Some(id) = inbox_id {
+                        storage::update_inbox_receipt(&db, id, "delivered", None)?;
+                    }
                 }
                 Share::Clipboard { text } => {
                     storage::insert_clipboard(&db, "sent", text, &peer.name)?;
-                    storage::insert_inbox_item(
-                        &db,
-                        text,
-                        &peer.name,
-                        None,
-                        "clipboard",
-                        "sent",
-                        Some(text.len() as i64),
-                        "confirmed",
-                    )?;
+                    if let Some(id) = inbox_id {
+                        storage::update_inbox_receipt(&db, id, "delivered", None)?;
+                    }
                     events.send(AppEvent::ClipboardUpdated);
-                    events.send(AppEvent::InboxUpdated);
                 }
                 Share::DownloadHandoff {
                     url,
@@ -577,9 +576,20 @@ pub fn spawn_send_item(
                         *resumable,
                         "handed_off",
                     )?;
+                    if let Some(id) = inbox_id {
+                        storage::update_inbox_receipt(&db, id, "delivered", None)?;
+                    }
                     events.send(AppEvent::DownloadsUpdated);
                 }
                 _ => {}
+            }
+            if let Some(id) = inbox_id {
+                events.send(AppEvent::TransferItemUpdated {
+                    inbox_id: id,
+                    receipt: "delivered".into(),
+                    detail: None,
+                });
+                events.send(AppEvent::InboxUpdated);
             }
             Ok::<_, anyhow::Error>(())
         }
@@ -587,16 +597,32 @@ pub fn spawn_send_item(
         match res {
             Ok(()) => events.send(AppEvent::TransferFinished {
                 id: tid,
-                label,
                 ok: true,
-                detail: "Delivered and receipt confirmed by peer.".into(),
+                detail: "Delivered".into(),
             }),
-            Err(err) => events.send(AppEvent::TransferFinished {
-                id: tid,
-                label,
-                ok: false,
-                detail: format!("{err:#}"),
-            }),
+            Err(err) => {
+                let detail = if cancel_c.load(Ordering::Relaxed) {
+                    "Transfer cancelled.".to_string()
+                } else {
+                    format!("{err:#}")
+                };
+                if let Some(id) = inbox_id {
+                    if let Ok(db) = storage::open_db(&root) {
+                        let _ = storage::update_inbox_receipt(&db, id, "failed", Some(&detail));
+                    }
+                    events.send(AppEvent::TransferItemUpdated {
+                        inbox_id: id,
+                        receipt: "failed".into(),
+                        detail: Some(detail.clone()),
+                    });
+                    events.send(AppEvent::InboxUpdated);
+                }
+                events.send(AppEvent::TransferFinished {
+                    id: tid,
+                    ok: false,
+                    detail,
+                });
+            }
         }
     });
     (tid, cancel)
@@ -690,6 +716,7 @@ pub fn spawn_pull_file(
             let progress: ProgressCallback = Arc::new(move |done, total| {
                 ev_p.send(AppEvent::TransferProgress {
                     id: tid,
+                    inbox_id: None,
                     label: label_p.clone(),
                     transferred: done,
                     total,
@@ -718,7 +745,7 @@ pub fn spawn_pull_file(
                 "file",
                 "received",
                 Some(bytes as i64),
-                "confirmed",
+                "delivered",
             )?;
             events.send(AppEvent::InboxUpdated);
             Ok::<_, anyhow::Error>(dest)
@@ -727,13 +754,11 @@ pub fn spawn_pull_file(
         match res {
             Ok(dest) => events.send(AppEvent::TransferFinished {
                 id: tid,
-                label,
                 ok: true,
                 detail: format!("Copied to {}", dest.display()),
             }),
             Err(err) => events.send(AppEvent::TransferFinished {
                 id: tid,
-                label,
                 ok: false,
                 detail: format!("{err:#}"),
             }),

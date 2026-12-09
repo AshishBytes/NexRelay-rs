@@ -27,9 +27,7 @@ use crate::{
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum NavTab {
-    Home,
-    Inbox,
-    Send,
+    PairedPhone,
     Clipboard,
     PhoneFiles,
     FolderSync,
@@ -38,11 +36,9 @@ enum NavTab {
 }
 
 impl NavTab {
-    fn title(self) -> &'static str {
+    fn title(self, peer: Option<&Peer>) -> &str {
         match self {
-            Self::Home => "Home",
-            Self::Inbox => "Inbox",
-            Self::Send => "Send",
+            Self::PairedPhone => peer.map(|p| p.name.as_str()).unwrap_or("Paired phone"),
             Self::Clipboard => "Clipboard",
             Self::PhoneFiles => "Phone files",
             Self::FolderSync => "Folder sync",
@@ -59,6 +55,7 @@ enum InboxFilter {
     Screenshots,
     Photos,
     NotesAndLinks,
+    Clipboard,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -76,10 +73,18 @@ struct ActiveTransfer {
     cancel: Arc<AtomicBool>,
 }
 
-struct TransferReceipt {
-    label: String,
-    ok: bool,
-    detail: String,
+struct InFlightItem {
+    transfer_id: u64,
+    transferred: u64,
+    total: u64,
+    cancel: Arc<AtomicBool>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum CopyFeedbackTarget {
+    Timeline(i64),
+    Clipboard(usize),
+    Download(usize),
 }
 
 #[derive(Clone)]
@@ -118,18 +123,17 @@ pub struct NexRelayApp {
     qr: Option<egui::TextureHandle>,
     approval: Option<(String, oneshot::Sender<bool>)>,
 
-    // Inbox & Home
+    // Timeline & composer
     inbox_items: Vec<InboxItem>,
     inbox_search: String,
     inbox_filter: InboxFilter,
     direction_filter: DirectionFilter,
     thumbnails: HashMap<i64, Option<egui::TextureHandle>>,
-
-    // Send
     staged_files: Vec<(String, PathBuf, u64)>,
     compose_text: String,
     active_transfer: Option<ActiveTransfer>,
-    receipts: Vec<TransferReceipt>,
+    in_flight_items: HashMap<i64, InFlightItem>,
+    copy_feedback: Option<(CopyFeedbackTarget, Instant)>,
 
     // Clipboard
     shared_clipboard: bool,
@@ -158,11 +162,7 @@ pub struct NexRelayApp {
     download_handoffs: Vec<DownloadHandoffEntry>,
     dl_url_input: String,
     dl_filename_input: String,
-    dl_done_input: String,
-    dl_total_input: String,
-    dl_resumable: bool,
 
-    status_banner: String,
     error_banner: String,
 }
 
@@ -192,6 +192,7 @@ impl NexRelayApp {
             .map(|i| i.ip.to_string())
             .unwrap_or_default();
 
+        storage::fail_stale_sending_items(&db)?;
         let inbox_items = storage::list_inbox(&db)?;
         let clipboard_entries = storage::list_clipboard(&db)?;
         let sync_pairs = storage::list_sync_pairs(&db)?;
@@ -206,7 +207,7 @@ impl NexRelayApp {
             runtime,
             root,
             db,
-            tab: NavTab::Home,
+            tab: NavTab::PairedPhone,
             peer,
             peer_fingerprint,
             peer_hint_ip,
@@ -235,7 +236,8 @@ impl NexRelayApp {
             staged_files: Vec::new(),
             compose_text: String::new(),
             active_transfer: None,
-            receipts: Vec::new(),
+            in_flight_items: HashMap::new(),
+            copy_feedback: None,
             shared_clipboard,
             last_clipboard_seen: initial_clip,
             last_clipboard_poll: Instant::now(),
@@ -256,10 +258,6 @@ impl NexRelayApp {
             download_handoffs,
             dl_url_input: String::new(),
             dl_filename_input: String::new(),
-            dl_done_input: "0".into(),
-            dl_total_input: String::new(),
-            dl_resumable: false,
-            status_banner: String::new(),
             error_banner: String::new(),
         })
     }
@@ -383,7 +381,6 @@ impl NexRelayApp {
                     self.reachable_ip = remote_ip;
                     self.reachable_transport = remote_ip.map(net::classify_transport);
                     self.last_seen = remote_ip.map(|_| Instant::now());
-                    self.status_banner = "Device paired and saved locally.".into();
                     self.error_banner.clear();
                     self.stop_listener();
                     self.ensure_listener(ctx);
@@ -419,9 +416,6 @@ impl NexRelayApp {
                         if let Ok(mut cb) = arboard::Clipboard::new() {
                             let _ = cb.set_text(text);
                         }
-                        self.status_banner = "Shared clipboard updated from phone.".into();
-                    } else {
-                        self.status_banner = "Clipboard item received from phone.".into();
                     }
                 }
                 AppEvent::ClipboardUpdated => {
@@ -436,6 +430,7 @@ impl NexRelayApp {
                 }
                 AppEvent::TransferProgress {
                     id,
+                    inbox_id,
                     label,
                     transferred,
                     total,
@@ -447,24 +442,33 @@ impl NexRelayApp {
                         active.transferred = transferred;
                         active.total = total;
                     }
+                    if let Some(iid) = inbox_id
+                        && let Some(item) = self.in_flight_items.get_mut(&iid)
+                    {
+                        item.transferred = transferred;
+                        item.total = total;
+                    }
                 }
-                AppEvent::TransferFinished {
-                    id,
-                    label,
-                    ok,
+                AppEvent::TransferItemUpdated {
+                    inbox_id,
+                    receipt,
                     detail,
                 } => {
+                    self.in_flight_items.remove(&inbox_id);
+                    if let Some(item) = self.inbox_items.iter_mut().find(|i| i.id == inbox_id) {
+                        item.receipt = receipt;
+                        item.receipt_detail = detail;
+                    }
+                }
+                AppEvent::TransferFinished { id, ok, detail } => {
+                    self.in_flight_items
+                        .retain(|_, item| item.transfer_id != id);
                     if self.active_transfer.as_ref().is_some_and(|a| a.id == id) {
                         self.active_transfer = None;
                     }
-                    if ok {
-                        self.status_banner = detail.clone();
-                    } else {
-                        self.error_banner = detail.clone();
+                    if !ok && self.tab != NavTab::PairedPhone {
+                        self.error_banner = detail;
                     }
-                    self.receipts
-                        .insert(0, TransferReceipt { label, ok, detail });
-                    self.receipts.truncate(20);
                 }
                 AppEvent::PhoneRoots(roots) => {
                     self.phone_roots = roots;
@@ -527,30 +531,86 @@ impl NexRelayApp {
         }
     }
 
-    fn send_share_item(&mut self, ctx: &egui::Context, item: Share) {
+    fn send_share_item(&mut self, ctx: &egui::Context, item: Share) -> bool {
+        self.error_banner.clear();
         let Some(peer) = self.peer.clone() else {
             self.error_banner = "Pair a device under Devices first.".into();
-            return;
+            return false;
         };
         if let Err(err) = item.validate() {
             self.error_banner = err.to_string();
-            return;
+            return false;
         }
+        let pending_meta: Option<(String, &str, Option<i64>)> = match &item {
+            Share::Text { text } => Some((text.clone(), "text", Some(text.len() as i64))),
+            Share::Clipboard { text } => Some((text.clone(), "clipboard", Some(text.len() as i64))),
+            Share::DownloadHandoff {
+                url,
+                filename,
+                total_bytes,
+                ..
+            } => {
+                let title = filename
+                    .as_deref()
+                    .map(|n| format!("Download: {n} ({url})"))
+                    .unwrap_or_else(|| url.clone());
+                Some((title, "download", total_bytes.map(|v| v as i64)))
+            }
+            _ => None,
+        };
+        let inbox_id = if let Some((title, kind, size)) = pending_meta {
+            match storage::insert_inbox_item(
+                &self.db, &title, &peer.name, None, kind, "sent", size, "sending",
+            ) {
+                Ok(id) => {
+                    if let Ok(items) = storage::list_inbox(&self.db) {
+                        self.inbox_items = items;
+                    }
+                    Some(id)
+                }
+                Err(err) => {
+                    self.error_banner = err.to_string();
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let label = match &item {
+            Share::Clipboard { .. } => "Sending clipboard",
+            Share::DownloadHandoff { .. } => "Sending download link",
+            Share::Text { .. } => "Sending note / link",
+            _ => "Sending item",
+        }
+        .to_string();
         let (id, cancel) = net::spawn_send_item(
             &self.runtime,
             peer,
             self.effective_hint_ip(),
             item,
+            inbox_id,
             self.root.clone(),
             self.events(ctx),
         );
+        if let Some(iid) = inbox_id {
+            self.in_flight_items.insert(
+                iid,
+                InFlightItem {
+                    transfer_id: id,
+                    transferred: 0,
+                    total: 0,
+                    cancel: cancel.clone(),
+                },
+            );
+        }
         self.active_transfer = Some(ActiveTransfer {
             id,
-            label: "Connecting to peer…".into(),
+            label,
             transferred: 0,
             total: 0,
             cancel,
         });
+        true
     }
 
     fn queue_paths(&mut self, paths: &[PathBuf]) {
@@ -589,6 +649,7 @@ impl NexRelayApp {
     }
 
     fn send_staged_files(&mut self, ctx: &egui::Context) {
+        self.error_banner.clear();
         let Some(peer) = self.peer.clone() else {
             self.error_banner = "Pair a device under Devices first.".into();
             return;
@@ -596,14 +657,36 @@ impl NexRelayApp {
         if self.staged_files.is_empty() {
             return;
         }
-        let batch: Vec<(String, PathBuf)> = self
-            .staged_files
-            .drain(..)
-            .map(|(n, p, _)| (n, p))
-            .collect();
+        let staged = std::mem::take(&mut self.staged_files);
+        let mut batch: Vec<(i64, String, PathBuf)> = Vec::with_capacity(staged.len());
+        let mut sizes: Vec<(i64, u64)> = Vec::with_capacity(staged.len());
+        for (name, path, size) in staged {
+            match storage::insert_inbox_item(
+                &self.db,
+                &name,
+                &peer.name,
+                Some(&path),
+                "file",
+                "sent",
+                Some(size as i64),
+                "sending",
+            ) {
+                Ok(inbox_id) => {
+                    sizes.push((inbox_id, size));
+                    batch.push((inbox_id, name, path));
+                }
+                Err(err) => {
+                    self.error_banner = err.to_string();
+                    return;
+                }
+            }
+        }
+        if let Ok(items) = storage::list_inbox(&self.db) {
+            self.inbox_items = items;
+        }
         let first_label = batch
             .first()
-            .map(|(n, _)| format!("Sending {n}"))
+            .map(|(_, n, _)| format!("Sending {n}"))
             .unwrap_or_else(|| "Sending files".into());
         let (id, cancel) = net::spawn_send_files(
             &self.runtime,
@@ -613,6 +696,17 @@ impl NexRelayApp {
             self.root.clone(),
             self.events(ctx),
         );
+        for (inbox_id, size) in sizes {
+            self.in_flight_items.insert(
+                inbox_id,
+                InFlightItem {
+                    transfer_id: id,
+                    transferred: 0,
+                    total: size,
+                    cancel: cancel.clone(),
+                },
+            );
+        }
         self.active_transfer = Some(ActiveTransfer {
             id,
             label: first_label,
@@ -620,6 +714,32 @@ impl NexRelayApp {
             total: 0,
             cancel,
         });
+    }
+
+    fn copy_text_with_feedback(
+        &mut self,
+        ctx: &egui::Context,
+        text: String,
+        target: CopyFeedbackTarget,
+    ) {
+        ctx.copy_text(text.clone());
+        if let Ok(mut cb) = arboard::Clipboard::new() {
+            let _ = cb.set_text(text);
+        }
+        self.copy_feedback = Some((target, Instant::now()));
+    }
+
+    fn is_copied_recently(&self, target: &CopyFeedbackTarget) -> bool {
+        self.copy_feedback
+            .as_ref()
+            .is_some_and(|(t, at)| t == target && at.elapsed() < Duration::from_secs(2))
+    }
+
+    fn peer_label(&self) -> &str {
+        self.peer
+            .as_ref()
+            .map(|p| p.name.as_str())
+            .unwrap_or("Paired phone")
     }
 
     fn thumbnail_for(
@@ -685,7 +805,7 @@ impl eframe::App for NexRelayApp {
         });
         if !dropped.is_empty() {
             self.queue_paths(&dropped);
-            self.tab = NavTab::Send;
+            self.tab = NavTab::PairedPhone;
         }
 
         // Sidebar navigation
@@ -719,9 +839,7 @@ impl eframe::App for NexRelayApp {
 
                 ui.add_space(12.0);
                 for nav in [
-                    NavTab::Home,
-                    NavTab::Inbox,
-                    NavTab::Send,
+                    NavTab::PairedPhone,
                     NavTab::Clipboard,
                     NavTab::PhoneFiles,
                     NavTab::FolderSync,
@@ -729,19 +847,19 @@ impl eframe::App for NexRelayApp {
                     NavTab::Devices,
                 ] {
                     let selected = self.tab == nav;
-                    let btn = egui::Button::new(RichText::new(nav.title()).size(14.5).color(
-                        if selected {
+                    let label = nav.title(self.peer.as_ref());
+                    let btn =
+                        egui::Button::new(RichText::new(label).size(14.5).color(if selected {
                             Color32::WHITE
                         } else {
                             ui.visuals().text_color()
-                        },
-                    ))
-                    .min_size(egui::vec2(ui.available_width(), 32.0))
-                    .fill(if selected {
-                        Color32::from_rgb(37, 99, 235)
-                    } else {
-                        Color32::TRANSPARENT
-                    });
+                        }))
+                        .min_size(egui::vec2(ui.available_width(), 32.0))
+                        .fill(if selected {
+                            Color32::from_rgb(37, 99, 235)
+                        } else {
+                            Color32::TRANSPARENT
+                        });
                     if ui.add(btn).clicked() {
                         self.tab = nav;
                         if nav == NavTab::PhoneFiles
@@ -803,28 +921,9 @@ impl eframe::App for NexRelayApp {
                     });
                 ui.add_space(6.0);
             }
-            if !self.status_banner.is_empty() {
-                let status = self.status_banner.clone();
-                egui::Frame::new()
-                    .fill(Color32::from_rgba_unmultiplied(22, 163, 74, 35))
-                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(34, 197, 94)))
-                    .corner_radius(6.0)
-                    .inner_margin(8.0)
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(status);
-                            if ui.small_button("Dismiss").clicked() {
-                                self.status_banner.clear();
-                            }
-                        });
-                    });
-                ui.add_space(6.0);
-            }
 
             match self.tab {
-                NavTab::Home => self.render_home(ui, ctx),
-                NavTab::Inbox => self.render_inbox(ui, ctx),
-                NavTab::Send => self.render_send(ui, ctx),
+                NavTab::PairedPhone => self.render_paired_workspace(ui, ctx),
                 NavTab::Clipboard => self.render_clipboard(ui, ctx),
                 NavTab::PhoneFiles => self.render_phone_files(ui, ctx),
                 NavTab::FolderSync => self.render_folder_sync(ui),
@@ -836,37 +935,26 @@ impl eframe::App for NexRelayApp {
 }
 
 impl NexRelayApp {
-    fn render_home(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        ui.heading("Home");
-        ui.add_space(6.0);
-
-        // Paired device summary card
+    fn render_paired_workspace(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let peer_title = self.peer_label().to_string();
         let (state_label, dot_color) = self.device_state_label();
+
+        // Paired phone header with connection status
         egui::Frame::group(ui.style())
-            .inner_margin(12.0)
+            .inner_margin(10.0)
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let (rect, _) =
                         ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
                     ui.painter().circle_filled(rect.center(), 5.5, dot_color);
-                    if let Some(peer) = &self.peer {
-                        ui.label(RichText::new(&peer.name).size(18.0).strong());
-                        ui.label(format!("· {state_label}"));
-                        if let Some(ip) = self.reachable_ip {
-                            ui.small(format!("({ip})"));
-                        }
-                        if let Some(rtt) = self.reachable_rtt_ms {
-                            ui.small(format!("{rtt} ms"));
-                        }
-                    } else {
-                        ui.label(RichText::new("No paired device yet").size(16.0).strong());
-                    }
+                    ui.label(RichText::new(&peer_title).size(19.0).strong());
+                    ui.label(format!("· {state_label}"));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if self.peer.is_some() {
                             if ui.button("Check connection").clicked() {
                                 self.trigger_probe(ctx);
                             }
-                        } else if ui.button("Pair once under Devices").clicked() {
+                        } else if ui.button("Pair phone").clicked() {
                             self.tab = NavTab::Devices;
                             self.adding_device = true;
                         }
@@ -874,59 +962,116 @@ impl NexRelayApp {
                 });
             });
 
-        ui.add_space(10.0);
-        ui.label(RichText::new("Quick actions").strong());
-        ui.horizontal_wrapped(|ui| {
-            if ui.button("Pick files to send").clicked()
-                && let Some(files) = rfd::FileDialog::new().pick_files()
-            {
-                self.queue_paths(&files);
-                self.tab = NavTab::Send;
-            }
-            if ui.button("Send clipboard").clicked() {
-                self.send_clipboard_now(ctx);
-            }
-            if ui.button("Browse phone files").clicked() {
-                self.tab = NavTab::PhoneFiles;
-                if let Some(peer) = self.peer.clone() {
-                    self.phone_browse_loading = true;
-                    net::spawn_list_roots(
-                        &self.runtime,
-                        peer,
-                        self.effective_hint_ip(),
-                        self.events(ctx),
-                    );
+        ui.add_space(8.0);
+
+        // Unified attachment + text/link composer
+        let hovering = ctx.input(|i| !i.raw.hovered_files.is_empty());
+        egui::Frame::new()
+            .fill(if hovering {
+                Color32::from_rgba_unmultiplied(37, 99, 235, 40)
+            } else {
+                Color32::from_rgba_unmultiplied(148, 163, 184, 14)
+            })
+            .stroke(Stroke::new(
+                if hovering { 1.5_f32 } else { 1.0_f32 },
+                if hovering {
+                    Color32::from_rgb(59, 130, 246)
+                } else {
+                    Color32::from_rgb(71, 85, 105)
+                },
+            ))
+            .corner_radius(8.0)
+            .inner_margin(10.0)
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(format!("Share to {peer_title}")).strong());
+                    if ui.button("Choose files…").clicked()
+                        && let Some(files) = rfd::FileDialog::new().pick_files()
+                    {
+                        self.queue_paths(&files);
+                    }
+                    if ui.button("Choose folder…").clicked()
+                        && let Some(folder) = rfd::FileDialog::new().pick_folder()
+                    {
+                        self.queue_paths(&[folder]);
+                    }
+                    ui.small("or drag & drop files or folders here");
+                });
+
+                if !self.staged_files.is_empty() {
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(format!("Attached ({} files)", self.staged_files.len()))
+                                .strong(),
+                        );
+                        if ui.button("Send files").clicked() {
+                            self.send_staged_files(ctx);
+                        }
+                        if ui.button("Clear").clicked() {
+                            self.staged_files.clear();
+                        }
+                    });
+                    let mut remove_idx = None;
+                    egui::ScrollArea::vertical()
+                        .id_salt("staged_files")
+                        .max_height(105.0)
+                        .show(ui, |ui| {
+                            for (idx, (name, _, size)) in self.staged_files.iter().enumerate() {
+                                ui.horizontal(|ui| {
+                                    ui.label(format!("{name} ({})", format_bytes(*size)));
+                                    if ui.small_button("Remove").clicked() {
+                                        remove_idx = Some(idx);
+                                    }
+                                });
+                            }
+                        });
+                    if let Some(idx) = remove_idx {
+                        self.staged_files.remove(idx);
+                    }
                 }
-            }
-            if ui.button("Open full Inbox").clicked() {
-                self.tab = NavTab::Inbox;
-            }
-        });
 
-        ui.add_space(12.0);
-        ui.separator();
-        ui.label(RichText::new("Recent activity & Inbox").strong());
-        ui.add_space(4.0);
-        let items: Vec<InboxItem> = self.inbox_items.iter().take(12).cloned().collect();
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            if items.is_empty() {
-                ui.label("No transfers yet. Send a file, screenshot, note, or clipboard item.");
-            }
-            for item in &items {
-                self.render_inbox_row(ui, ctx, item);
-            }
-        });
-    }
+                ui.add_space(6.0);
+                ui.add(
+                    egui::TextEdit::multiline(&mut self.compose_text)
+                        .hint_text("Write a note or paste a link (https://...)…")
+                        .desired_rows(2)
+                        .desired_width(f32::INFINITY),
+                );
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Paste").clicked()
+                        && let Ok(mut cb) = arboard::Clipboard::new()
+                        && let Ok(text) = cb.get_text()
+                    {
+                        self.compose_text = text;
+                    }
+                    let can_send = !self.compose_text.trim().is_empty();
+                    if ui
+                        .add_enabled(can_send, egui::Button::new("Send"))
+                        .clicked()
+                    {
+                        let text = self.compose_text.trim().to_string();
+                        if !text.is_empty() {
+                            self.send_share_item(ctx, Share::Text { text });
+                            self.compose_text.clear();
+                        }
+                    }
+                    if self.peer.is_none() {
+                        ui.small("Pair your phone under Devices to send.");
+                    }
+                });
+            });
 
-    fn render_inbox(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        ui.heading("Inbox");
-        ui.add_space(6.0);
+        ui.add_space(10.0);
+
+        // Search & filters for unified timeline
         ui.horizontal(|ui| {
-            ui.label("Find:");
+            ui.label("Search:");
             ui.add(
                 egui::TextEdit::singleline(&mut self.inbox_search)
-                    .hint_text("Search filename, note, link, or sender…")
-                    .desired_width(280.0),
+                    .hint_text("Search files, screenshots, links, notes, or clipboard…")
+                    .desired_width(300.0),
             );
             if !self.inbox_search.is_empty() && ui.button("Clear").clicked() {
                 self.inbox_search.clear();
@@ -940,17 +1085,20 @@ impl NexRelayApp {
                 (InboxFilter::Screenshots, "Screenshots"),
                 (InboxFilter::Photos, "Photos"),
                 (InboxFilter::NotesAndLinks, "Notes & Links"),
+                (InboxFilter::Clipboard, "Clipboard"),
             ] {
                 ui.selectable_value(&mut self.inbox_filter, f, label);
             }
             ui.separator();
-            for (d, label) in [
-                (DirectionFilter::All, "Both directions"),
-                (DirectionFilter::Received, "Received"),
-                (DirectionFilter::Sent, "Sent"),
-            ] {
-                ui.selectable_value(&mut self.direction_filter, d, label);
-            }
+            let to_label = format!("To {peer_title}");
+            let from_label = format!("From {peer_title}");
+            ui.selectable_value(&mut self.direction_filter, DirectionFilter::All, "All");
+            ui.selectable_value(
+                &mut self.direction_filter,
+                DirectionFilter::Received,
+                from_label,
+            );
+            ui.selectable_value(&mut self.direction_filter, DirectionFilter::Sent, to_label);
         });
         ui.separator();
 
@@ -980,24 +1128,46 @@ impl NexRelayApp {
                     InboxFilter::NotesAndLinks => {
                         matches!(cat, ItemCategory::Link | ItemCategory::Note)
                     }
+                    InboxFilter::Clipboard => matches!(cat, ItemCategory::Clipboard),
                 }
             })
             .cloned()
             .collect();
 
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            if filtered.is_empty() {
-                ui.label("No matching items.");
-            }
-            for item in &filtered {
-                self.render_inbox_row(ui, ctx, item);
-            }
-        });
+        egui::ScrollArea::vertical()
+            .id_salt("timeline_scroll")
+            .show(ui, |ui| {
+                if filtered.is_empty() {
+                    ui.label("No items yet. Send a file, screenshot, link, note, or clipboard item above.");
+                }
+                for item in &filtered {
+                    self.render_timeline_row(ui, ctx, item);
+                }
+            });
     }
 
-    fn render_inbox_row(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, item: &InboxItem) {
+    fn render_timeline_row(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, item: &InboxItem) {
         let cat = item.category();
         let thumb = self.thumbnail_for(ctx, item);
+        let peer_name = if item.sender.trim().is_empty() {
+            self.peer_label().to_string()
+        } else {
+            item.sender.clone()
+        };
+        let direction_label = if item.direction == "sent" {
+            format!("To {peer_name}")
+        } else {
+            format!("From {peer_name}")
+        };
+        let status_label = item.delivery_status_label();
+        let status_color = if item.is_sending() {
+            Color32::from_rgb(59, 130, 246)
+        } else if item.is_failed() {
+            Color32::from_rgb(239, 68, 68)
+        } else {
+            Color32::from_rgb(34, 197, 94)
+        };
+
         egui::Frame::group(ui.style())
             .inner_margin(8.0)
             .show(ui, |ui| {
@@ -1009,16 +1179,52 @@ impl NexRelayApp {
                         ui.horizontal_wrapped(|ui| {
                             ui.label(RichText::new(&item.title).strong());
                             ui.small(format!("[{}]", cat.label()));
-                            ui.small(format!("[{}]", item.direction));
+                            ui.small(direction_label);
+                            ui.small(RichText::new(status_label).color(status_color).strong());
                         });
+
                         let size_str = item
                             .size_bytes
                             .map(|b| format!(" · {}", format_bytes(b.max(0) as u64)))
                             .unwrap_or_default();
-                        ui.small(format!(
-                            "{} · {}{} · Receipt: {}",
-                            item.sender, item.arrived, size_str, item.receipt
-                        ));
+                        ui.small(format!("{}{}", item.arrived, size_str));
+
+                        if item.is_sending()
+                            && let Some(inflight) = self.in_flight_items.get(&item.id)
+                        {
+                            let frac = if inflight.total > 0 {
+                                (inflight.transferred as f32 / inflight.total as f32)
+                                    .clamp(0.0, 1.0)
+                            } else {
+                                0.0
+                            };
+                            ui.horizontal(|ui| {
+                                if inflight.total > 0 {
+                                    ui.add(
+                                        egui::ProgressBar::new(frac)
+                                            .desired_width(180.0)
+                                            .show_percentage(),
+                                    );
+                                    ui.small(format!(
+                                        "{} / {}",
+                                        format_bytes(inflight.transferred),
+                                        format_bytes(inflight.total)
+                                    ));
+                                } else {
+                                    ui.spinner();
+                                    ui.small("Sending…");
+                                }
+                                if ui.small_button("Cancel").clicked() {
+                                    inflight.cancel.store(true, Ordering::Relaxed);
+                                }
+                            });
+                        } else if item.is_failed()
+                            && let Some(detail) = &item.receipt_detail
+                            && !detail.is_empty()
+                        {
+                            ui.small(RichText::new(detail).color(Color32::from_rgb(248, 113, 113)));
+                        }
+
                         ui.horizontal_wrapped(|ui| {
                             if let Some(path) = &item.file {
                                 if path.exists() {
@@ -1037,17 +1243,25 @@ impl NexRelayApp {
                                 }
                             } else {
                                 if cat == ItemCategory::Link
+                                    && let Some(url) = item.link_url()
                                     && ui.button("Open link").clicked()
-                                    && let Err(e) = storage::open_validated_url(&item.title)
+                                    && let Err(e) = storage::open_validated_url(url)
                                 {
                                     self.error_banner = e.to_string();
                                 }
+                                let copy_target = CopyFeedbackTarget::Timeline(item.id);
                                 if ui.button("Copy").clicked() {
-                                    ctx.copy_text(item.title.clone());
-                                    if let Ok(mut cb) = arboard::Clipboard::new() {
-                                        let _ = cb.set_text(item.title.clone());
-                                    }
-                                    self.status_banner = "Copied to clipboard.".into();
+                                    let text = item
+                                        .link_url()
+                                        .map(str::to_string)
+                                        .unwrap_or_else(|| item.title.clone());
+                                    self.copy_text_with_feedback(ctx, text, copy_target.clone());
+                                }
+                                if self.is_copied_recently(&copy_target) {
+                                    ui.small(
+                                        RichText::new("Copied")
+                                            .color(Color32::from_rgb(34, 197, 94)),
+                                    );
                                 }
                             }
                         });
@@ -1055,154 +1269,6 @@ impl NexRelayApp {
                 });
             });
         ui.add_space(4.0);
-    }
-
-    fn render_send(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        ui.heading("Send to paired device");
-        ui.add_space(6.0);
-
-        let hovering = ctx.input(|i| !i.raw.hovered_files.is_empty());
-        egui::Frame::new()
-            .fill(if hovering {
-                Color32::from_rgba_unmultiplied(37, 99, 235, 45)
-            } else {
-                Color32::from_rgba_unmultiplied(148, 163, 184, 18)
-            })
-            .stroke(Stroke::new(
-                1.5_f32,
-                if hovering {
-                    Color32::from_rgb(59, 130, 246)
-                } else {
-                    Color32::from_rgb(100, 116, 139)
-                },
-            ))
-            .corner_radius(8.0)
-            .inner_margin(14.0)
-            .show(ui, |ui| {
-                ui.label(RichText::new("Drop files or folders here").size(16.0).strong());
-                ui.small("Preserves original quality and filenames. Folders queue all regular files inside.");
-                ui.add_space(8.0);
-                ui.horizontal_wrapped(|ui| {
-                    if ui.button("Choose files…").clicked()
-                        && let Some(files) = rfd::FileDialog::new().pick_files()
-                    {
-                        self.queue_paths(&files);
-                    }
-                    if ui.button("Choose folder…").clicked()
-                        && let Some(folder) = rfd::FileDialog::new().pick_folder()
-                    {
-                        self.queue_paths(&[folder]);
-                    }
-                });
-            });
-
-        if !self.staged_files.is_empty() {
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(format!("Queued ({} files)", self.staged_files.len())).strong(),
-                );
-                if ui.button("Send all").clicked() {
-                    self.send_staged_files(ctx);
-                }
-                if ui.button("Clear queue").clicked() {
-                    self.staged_files.clear();
-                }
-            });
-            let mut remove_idx = None;
-            egui::ScrollArea::vertical()
-                .id_salt("staged_files")
-                .max_height(130.0)
-                .show(ui, |ui| {
-                    for (idx, (name, _, size)) in self.staged_files.iter().enumerate() {
-                        ui.horizontal(|ui| {
-                            ui.label(format!("{name} ({})", format_bytes(*size)));
-                            if ui.small_button("Remove").clicked() {
-                                remove_idx = Some(idx);
-                            }
-                        });
-                    }
-                });
-            if let Some(idx) = remove_idx {
-                self.staged_files.remove(idx);
-            }
-        }
-
-        ui.add_space(10.0);
-        ui.separator();
-        ui.label(RichText::new("Send note or link").strong());
-        ui.add(
-            egui::TextEdit::multiline(&mut self.compose_text)
-                .hint_text("Type or paste a link (https://...) or note…")
-                .desired_rows(3)
-                .desired_width(f32::INFINITY),
-        );
-        ui.horizontal(|ui| {
-            if ui.button("Paste from clipboard").clicked()
-                && let Ok(mut cb) = arboard::Clipboard::new()
-                && let Ok(text) = cb.get_text()
-            {
-                self.compose_text = text;
-            }
-            if ui.button("Send note / link").clicked() {
-                let text = self.compose_text.trim().to_string();
-                if !text.is_empty() {
-                    self.send_share_item(ctx, Share::Text { text });
-                    self.compose_text.clear();
-                }
-            }
-        });
-
-        if let Some(active) = &self.active_transfer {
-            ui.add_space(10.0);
-            egui::Frame::group(ui.style())
-                .inner_margin(10.0)
-                .show(ui, |ui| {
-                    ui.label(RichText::new(&active.label).strong());
-                    let frac = if active.total > 0 {
-                        (active.transferred as f32 / active.total as f32).clamp(0.0, 1.0)
-                    } else {
-                        0.0
-                    };
-                    ui.add(egui::ProgressBar::new(frac).show_percentage());
-                    ui.horizontal(|ui| {
-                        ui.small(format!(
-                            "{} / {}",
-                            format_bytes(active.transferred),
-                            format_bytes(active.total)
-                        ));
-                        if ui.button("Cancel transfer").clicked() {
-                            active.cancel.store(true, Ordering::Relaxed);
-                        }
-                    });
-                });
-        }
-
-        if !self.receipts.is_empty() {
-            ui.add_space(10.0);
-            ui.separator();
-            ui.label(RichText::new("Delivery receipts").strong());
-            egui::ScrollArea::vertical()
-                .id_salt("send_receipts")
-                .show(ui, |ui| {
-                    for rec in &self.receipts {
-                        let color = if rec.ok {
-                            Color32::from_rgb(34, 197, 94)
-                        } else {
-                            Color32::from_rgb(239, 68, 68)
-                        };
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(
-                                RichText::new(if rec.ok { "CONFIRMED" } else { "FAILED" })
-                                    .color(color)
-                                    .strong(),
-                            );
-                            ui.label(&rec.label);
-                            ui.small(&rec.detail);
-                        });
-                    }
-                });
-        }
     }
 
     fn render_clipboard(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
@@ -1241,22 +1307,30 @@ impl NexRelayApp {
             if self.clipboard_entries.is_empty() {
                 ui.label("No clipboard items sent or received yet.");
             }
-            for entry in self.clipboard_entries.clone() {
+            for (idx, entry) in self.clipboard_entries.clone().into_iter().enumerate() {
+                let dir_label = if entry.direction == "sent" {
+                    format!("To {}", entry.peer_name)
+                } else {
+                    format!("From {}", entry.peer_name)
+                };
                 egui::Frame::group(ui.style())
                     .inner_margin(8.0)
                     .show(ui, |ui| {
                         ui.label(&entry.text);
-                        ui.small(format!(
-                            "{} · {} · {}",
-                            entry.direction, entry.peer_name, entry.created_at
-                        ));
+                        ui.small(format!("{dir_label} · {}", entry.created_at));
                         ui.horizontal(|ui| {
+                            let target = CopyFeedbackTarget::Clipboard(idx);
                             if ui.button("Copy").clicked() {
-                                ctx.copy_text(entry.text.clone());
-                                if let Ok(mut cb) = arboard::Clipboard::new() {
-                                    let _ = cb.set_text(entry.text.clone());
-                                }
-                                self.status_banner = "Copied clipboard entry.".into();
+                                self.copy_text_with_feedback(
+                                    ctx,
+                                    entry.text.clone(),
+                                    target.clone(),
+                                );
+                            }
+                            if self.is_copied_recently(&target) {
+                                ui.small(
+                                    RichText::new("Copied").color(Color32::from_rgb(34, 197, 94)),
+                                );
                             }
                             if ui.button("Send again").clicked() {
                                 let text = entry.text.clone();
@@ -1465,17 +1539,17 @@ impl NexRelayApp {
         ui.heading("Folder sync");
         ui.add_space(6.0);
         egui::Frame::new()
-            .fill(Color32::from_rgba_unmultiplied(245, 158, 11, 30))
-            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(245, 158, 11)))
+            .fill(Color32::from_rgba_unmultiplied(59, 130, 246, 22))
+            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(59, 130, 246)))
             .corner_radius(6.0)
             .inner_margin(8.0)
             .show(ui, |ui| {
                 ui.label(
-                    RichText::new("UI built with backend pending (M4)")
-                        .color(Color32::from_rgb(253, 224, 71))
+                    RichText::new("Automatic sync is coming")
+                        .color(Color32::from_rgb(147, 197, 253))
                         .strong(),
                 );
-                ui.small("Sync pairs, directions, pause state, and conflict rules are saved locally and real PC folder totals are inspected. The automated resumable tree-sync engine (M4) is not active yet.");
+                ui.small("Choose your PC and phone folders, sync direction, and conflict rules now. Automatic background syncing will be enabled in an upcoming update.");
             });
 
         ui.add_space(10.0);
@@ -1610,22 +1684,27 @@ impl NexRelayApp {
                             );
                         });
                         ui.small(format!(
-                            "PC folder scan: {} files ({}) · Status: {} · Conflict rule: {} · Pending: sync engine pending",
+                            "PC folder scan: {} files ({}) · Status: {} · Conflict rule: {}",
                             stats.files,
                             format_bytes(stats.bytes),
-                            if pair.paused { "Paused" } else { "Ready (backend pending)" },
+                            if pair.paused {
+                                "Paused"
+                            } else {
+                                "Automatic sync is coming"
+                            },
                             pair.conflict_policy
                         ));
                         ui.horizontal(|ui| {
                             if ui
-                                .button(if pair.paused { "Resume" } else { "Pause syncing" })
+                                .button(if pair.paused {
+                                    "Resume"
+                                } else {
+                                    "Pause syncing"
+                                })
                                 .clicked()
                             {
-                                let _ = storage::set_sync_pair_paused(
-                                    &self.db,
-                                    pair.id,
-                                    !pair.paused,
-                                );
+                                let _ =
+                                    storage::set_sync_pair_paused(&self.db, pair.id, !pair.paused);
                                 self.sync_pairs =
                                     storage::list_sync_pairs(&self.db).unwrap_or_default();
                             }
@@ -1643,26 +1722,14 @@ impl NexRelayApp {
 
     fn render_downloads(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.heading("Downloads");
-        ui.add_space(6.0);
-        egui::Frame::new()
-            .fill(Color32::from_rgba_unmultiplied(245, 158, 11, 30))
-            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(245, 158, 11)))
-            .corner_radius(6.0)
-            .inner_margin(8.0)
-            .show(ui, |ui| {
-                ui.label(
-                    RichText::new("Handoff works end to end · Managed Range downloader pending")
-                        .color(Color32::from_rgb(253, 224, 71))
-                        .strong(),
-                );
-                ui.small("NexRelay sends real download handoffs and resume status between devices over mTLS. Automated background HTTP Range resumption is pending; opening a handoff launches your browser.");
-            });
+        ui.add_space(4.0);
+        ui.small("Send a download link to your phone or open links received from your phone in your browser.");
 
         ui.add_space(8.0);
         egui::Frame::group(ui.style())
             .inner_margin(10.0)
             .show(ui, |ui| {
-                ui.label(RichText::new("Hand a download to your phone").strong());
+                ui.label(RichText::new("Send a download link to your phone").strong());
                 ui.horizontal(|ui| {
                     ui.label("URL:");
                     ui.add(
@@ -1676,79 +1743,85 @@ impl NexRelayApp {
                     ui.add(
                         egui::TextEdit::singleline(&mut self.dl_filename_input)
                             .hint_text("Optional display filename")
-                            .desired_width(180.0),
-                    );
-                    ui.label("Done (bytes):");
-                    ui.add(egui::TextEdit::singleline(&mut self.dl_done_input).desired_width(80.0));
-                    ui.label("Total:");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.dl_total_input)
-                            .hint_text("Optional")
-                            .desired_width(80.0),
+                            .desired_width(240.0),
                     );
                 });
-                ui.checkbox(
-                    &mut self.dl_resumable,
-                    "Server supports byte-range resume from current position",
-                );
-                if ui.button("Hand off to phone").clicked() {
+                ui.add_space(4.0);
+                let can_send = !self.dl_url_input.trim().is_empty();
+                if ui
+                    .add_enabled(can_send, egui::Button::new("Send download link"))
+                    .clicked()
+                {
                     let url = self.dl_url_input.trim().to_string();
                     let filename = {
                         let f = self.dl_filename_input.trim();
                         (!f.is_empty()).then(|| f.to_string())
                     };
-                    let bytes_done = self.dl_done_input.trim().parse::<u64>().unwrap_or(0);
-                    let total_bytes = self.dl_total_input.trim().parse::<u64>().ok();
-                    self.send_share_item(
+                    if self.send_share_item(
                         ctx,
                         Share::DownloadHandoff {
                             url,
                             filename,
-                            bytes_done,
-                            total_bytes,
-                            resumable: self.dl_resumable,
+                            bytes_done: 0,
+                            total_bytes: None,
+                            resumable: false,
                         },
-                    );
+                    ) {
+                        self.dl_url_input.clear();
+                        self.dl_filename_input.clear();
+                    }
                 }
             });
 
         ui.add_space(8.0);
+        let peer_name = self.peer_label().to_string();
+        let handoffs = self.download_handoffs.clone();
         egui::ScrollArea::vertical().show(ui, |ui| {
-            if self.download_handoffs.is_empty() {
-                ui.label("No download handoffs yet.");
+            if handoffs.is_empty() {
+                ui.label("No download links shared yet.");
             }
-            for dl in &self.download_handoffs {
+            for (idx, dl) in handoffs.iter().enumerate() {
                 egui::Frame::group(ui.style())
                     .inner_margin(8.0)
                     .show(ui, |ui| {
                         let title = dl.filename.as_deref().unwrap_or(&dl.url);
                         ui.label(RichText::new(title).strong());
                         ui.small(&dl.url);
-                        let resume_badge = if dl.resumable {
-                            format!(
-                                "Can resume from {}",
-                                format_bytes(dl.bytes_done.max(0) as u64)
-                            )
+                        let dir_label = if dl.direction == "sent" {
+                            format!("To {peer_name}")
                         } else {
-                            "Requires fresh download".into()
+                            format!("From {peer_name}")
                         };
                         let total_str = dl
                             .total_bytes
-                            .map(|t| format!(" / {}", format_bytes(t.max(0) as u64)))
+                            .filter(|t| *t > 0)
+                            .map(|t| {
+                                if dl.bytes_done > 0 {
+                                    format!(
+                                        " · {} / {}",
+                                        format_bytes(dl.bytes_done.max(0) as u64),
+                                        format_bytes(t.max(0) as u64)
+                                    )
+                                } else {
+                                    format!(" · {}", format_bytes(t.max(0) as u64))
+                                }
+                            })
                             .unwrap_or_default();
-                        ui.small(format!(
-                            "{} · {}{} · {} · {}",
-                            dl.direction, resume_badge, total_str, dl.status, dl.created_at
-                        ));
+                        ui.small(format!("{dir_label}{total_str} · {}", dl.created_at));
                         ui.horizontal(|ui| {
                             if ui.button("Open in browser").clicked()
                                 && let Err(e) = storage::open_validated_url(&dl.url)
                             {
                                 self.error_banner = e.to_string();
                             }
+                            let target = CopyFeedbackTarget::Download(idx);
                             if ui.button("Copy URL").clicked() {
-                                ctx.copy_text(dl.url.clone());
-                                self.status_banner = "Download URL copied.".into();
+                                self.copy_text_with_feedback(ctx, dl.url.clone(), target.clone());
+                            }
+                            if self.is_copied_recently(&target) {
+                                ui.small(
+                                    RichText::new("Copied").color(Color32::from_rgb(34, 197, 94)),
+                                );
                             }
                         });
                     });
@@ -1773,20 +1846,6 @@ impl NexRelayApp {
                         ui.label(RichText::new(&peer.name).size(18.0).strong());
                         ui.label(format!("· {state_label}"));
                     });
-                    ui.small(format!(
-                        "Certificate fingerprint: {}",
-                        self.peer_fingerprint
-                    ));
-                    if let Some(ip) = self.reachable_ip {
-                        let rtt = self
-                            .reachable_rtt_ms
-                            .map(|ms| format!(" · {ms} ms"))
-                            .unwrap_or_default();
-                        ui.small(format!("Last verified address: {ip}:46272{rtt}"));
-                    }
-                    if !self.probe_error.is_empty() {
-                        ui.small(format!("Last probe: {}", self.probe_error));
-                    }
                     ui.add_space(6.0);
                     ui.horizontal_wrapped(|ui| {
                         if ui.button("Check connection").clicked() {
@@ -1806,7 +1865,6 @@ impl NexRelayApp {
                             self.peer_hint_ip = None;
                             self.phone_roots.clear();
                             self.phone_listing = None;
-                            self.status_banner = "Device removed from local trust.".into();
                         }
                     });
                 });
@@ -1815,24 +1873,71 @@ impl NexRelayApp {
             egui::Frame::group(ui.style())
                 .inner_margin(10.0)
                 .show(ui, |ui| {
-                    ui.label(RichText::new("Hotspot / LAN IPv4 fallback").strong());
-                    ui.small("Optional: if your hotspot blocks mDNS multicast, enter the phone's IPv4 address (for example 192.168.43.1).");
-                    ui.horizontal(|ui| {
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.manual_ip_input)
-                                .hint_text("Auto (mDNS + last seen)")
-                                .desired_width(180.0),
-                        );
-                        if ui.button("Save & probe").clicked() {
-                            let trimmed = self.manual_ip_input.trim().to_string();
-                            if trimmed.is_empty() || trimmed.parse::<Ipv4Addr>().is_ok() {
-                                let _ = storage::set_setting(&self.db, "manual_peer_ip", &trimmed);
-                                self.trigger_probe(ctx);
+                    egui::CollapsingHeader::new(RichText::new("Connection details").strong())
+                        .default_open(false)
+                        .show(ui, |ui| {
+                            if let Some(ip) = self.reachable_ip.or(self.peer_hint_ip) {
+                                ui.small(format!("Peer IP address: {ip}:46272"));
                             } else {
-                                self.error_banner = "Enter a valid IPv4 address.".into();
+                                ui.small("Peer IP address: Discovering automatically");
                             }
-                        }
-                    });
+                            let rtt_str = self
+                                .reachable_rtt_ms
+                                .map(|ms| format!("{ms} ms"))
+                                .unwrap_or_else(|| "Not measured yet".to_string());
+                            ui.small(format!("Latency (RTT): {rtt_str}"));
+                            ui.small(format!(
+                                "Certificate fingerprint: {}",
+                                self.peer_fingerprint
+                            ));
+                            if !self.probe_error.is_empty() {
+                                ui.small(format!("Last probe: {}", self.probe_error));
+                            }
+
+                            ui.add_space(6.0);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.small(RichText::new("This PC's IPv4 addresses:").strong());
+                                if ui.small_button("Refresh IPs").clicked() {
+                                    self.local_ifaces = net::local_interfaces();
+                                }
+                            });
+                            if self.local_ifaces.is_empty() {
+                                ui.small("No active IPv4 interfaces detected.");
+                            } else {
+                                for iface in &self.local_ifaces {
+                                    let kind = if iface.likely_hotspot {
+                                        "Hotspot"
+                                    } else {
+                                        "LAN/Wi-Fi"
+                                    };
+                                    ui.small(format!("{} ({kind}): {}", iface.name, iface.ip));
+                                }
+                            }
+
+                            ui.add_space(8.0);
+                            ui.label(RichText::new("Hotspot / LAN IPv4 fallback").strong());
+                            ui.small("Optional: if your hotspot blocks mDNS multicast, enter the phone's IPv4 address (for example 192.168.43.1).");
+                            ui.horizontal(|ui| {
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.manual_ip_input)
+                                        .hint_text("Auto (mDNS + last seen)")
+                                        .desired_width(180.0),
+                                );
+                                if ui.button("Save & probe").clicked() {
+                                    let trimmed = self.manual_ip_input.trim().to_string();
+                                    if trimmed.is_empty() || trimmed.parse::<Ipv4Addr>().is_ok() {
+                                        let _ = storage::set_setting(
+                                            &self.db,
+                                            "manual_peer_ip",
+                                            &trimmed,
+                                        );
+                                        self.trigger_probe(ctx);
+                                    } else {
+                                        self.error_banner = "Enter a valid IPv4 address.".into();
+                                    }
+                                }
+                            });
+                        });
                 });
         } else {
             if ui
