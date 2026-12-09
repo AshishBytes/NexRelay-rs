@@ -11,7 +11,7 @@ use std::{
 };
 
 use anyhow::Result;
-use eframe::egui::{self, Color32, RichText, Stroke};
+use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke, Vec2};
 use nexrelay_protocol::{FolderListing, Peer, RemoteRoot, Share};
 use nexrelay_transfer::trusted::{self, Identity};
 use rusqlite::Connection;
@@ -25,27 +25,51 @@ use crate::{
     },
 };
 
+// Light theme palette
+const BG_WORKSPACE: Color32 = Color32::from_rgb(248, 250, 252); // #F8FAFC
+const BG_SURFACE: Color32 = Color32::from_rgb(255, 255, 255); // #FFFFFF
+const BG_PILL: Color32 = Color32::from_rgb(241, 245, 249); // #F1F5F9
+const BORDER_SUBTLE: Color32 = Color32::from_rgb(226, 232, 240); // #E2E8F0
+const BORDER_STRONG: Color32 = Color32::from_rgb(203, 213, 225); // #CBD5E1
+const TEXT_PRIMARY: Color32 = Color32::from_rgb(15, 23, 42); // #0F172A
+const TEXT_MUTED: Color32 = Color32::from_rgb(100, 116, 139); // #64748B
+const BLUE_ACCENT: Color32 = Color32::from_rgb(37, 99, 235); // #2563EB
+const BLUE_DARK: Color32 = Color32::from_rgb(29, 78, 216); // #1D4ED8
+const BLUE_SOFT_BG: Color32 = Color32::from_rgb(239, 246, 255); // #EFF6FF
+const BLUE_SOFT_BORDER: Color32 = Color32::from_rgb(191, 219, 254); // #BFDBFE
+const EMERALD_BG: Color32 = Color32::from_rgb(236, 253, 245); // #ECFDF5
+const EMERALD_ACCENT: Color32 = Color32::from_rgb(16, 185, 129); // #10B981
+const EMERALD_TEXT: Color32 = Color32::from_rgb(6, 95, 70); // #065F46
+const AMBER_BG: Color32 = Color32::from_rgb(255, 251, 235); // #FFFBEB
+const AMBER_ACCENT: Color32 = Color32::from_rgb(245, 158, 11); // #F59E0B
+const AMBER_TEXT: Color32 = Color32::from_rgb(120, 53, 15); // #78350F
+const RED_BG: Color32 = Color32::from_rgb(254, 242, 242); // #FEF2F2
+const RED_ACCENT: Color32 = Color32::from_rgb(239, 68, 68); // #EF4444
+const RED_TEXT: Color32 = Color32::from_rgb(153, 27, 27); // #991B1B
+const SLATE_DOT: Color32 = Color32::from_rgb(148, 163, 184); // #94A3B8
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum NavTab {
-    PairedPhone,
-    Clipboard,
-    PhoneFiles,
-    FolderSync,
-    Downloads,
+    Workspace,
+    Files,
     Devices,
 }
 
 impl NavTab {
-    fn title(self, peer: Option<&Peer>) -> &str {
+    fn label(self) -> &'static str {
         match self {
-            Self::PairedPhone => peer.map(|p| p.name.as_str()).unwrap_or("Paired phone"),
-            Self::Clipboard => "Clipboard",
-            Self::PhoneFiles => "Phone files",
-            Self::FolderSync => "Folder sync",
-            Self::Downloads => "Downloads",
+            Self::Workspace => "Workspace",
+            Self::Files => "Files",
             Self::Devices => "Devices",
         }
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FilesSubTab {
+    SharedFromPeer,
+    FolderSync,
+    Downloads,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -93,11 +117,174 @@ struct SyncFolderStats {
     bytes: u64,
 }
 
+struct PreviewModal {
+    title: String,
+    path: PathBuf,
+    size_bytes: Option<i64>,
+    arrived: String,
+    texture: Option<egui::TextureHandle>,
+}
+
+struct StatusBadge {
+    text: String,
+    bg: Color32,
+    border: Color32,
+    dot: Color32,
+    text_color: Color32,
+    sidebar_sub: String,
+}
+
+fn build_light_visuals() -> egui::Visuals {
+    let mut v = egui::Visuals::light();
+    v.dark_mode = false;
+    v.override_text_color = Some(TEXT_PRIMARY);
+    v.panel_fill = BG_WORKSPACE;
+    v.window_fill = BG_SURFACE;
+    v.faint_bg_color = BG_PILL;
+    v.extreme_bg_color = BG_SURFACE;
+    v.window_stroke = Stroke::new(1.0_f32, BORDER_SUBTLE);
+    v.window_corner_radius = CornerRadius::same(12);
+    v.selection.bg_fill = BLUE_SOFT_BG;
+    v.selection.stroke = Stroke::new(1.0_f32, BLUE_ACCENT);
+
+    v.widgets.noninteractive.bg_fill = BG_SURFACE;
+    v.widgets.noninteractive.weak_bg_fill = BG_PILL;
+    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, BORDER_SUBTLE);
+    v.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
+
+    v.widgets.inactive.bg_fill = BG_PILL;
+    v.widgets.inactive.weak_bg_fill = BG_PILL;
+    v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER_SUBTLE);
+    v.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
+    v.widgets.inactive.corner_radius = CornerRadius::same(8);
+
+    v.widgets.hovered.bg_fill = BORDER_SUBTLE;
+    v.widgets.hovered.weak_bg_fill = BORDER_SUBTLE;
+    v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, BORDER_STRONG);
+    v.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
+    v.widgets.hovered.corner_radius = CornerRadius::same(8);
+
+    v.widgets.active.bg_fill = BLUE_SOFT_BG;
+    v.widgets.active.weak_bg_fill = BLUE_SOFT_BG;
+    v.widgets.active.bg_stroke = Stroke::new(1.0_f32, BLUE_ACCENT);
+    v.widgets.active.fg_stroke = Stroke::new(1.0_f32, BLUE_DARK);
+    v.widgets.active.corner_radius = CornerRadius::same(8);
+
+    v.widgets.open.bg_fill = BG_SURFACE;
+    v.widgets.open.weak_bg_fill = BG_PILL;
+    v.widgets.open.bg_stroke = Stroke::new(1.0_f32, BLUE_ACCENT);
+    v.widgets.open.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
+    v
+}
+
+fn card_frame() -> egui::Frame {
+    egui::Frame::new()
+        .fill(BG_SURFACE)
+        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::same(14))
+}
+
+fn pill_badge(
+    ui: &mut egui::Ui,
+    text: &str,
+    bg: Color32,
+    border: Color32,
+    text_color: Color32,
+    dot_color: Option<Color32>,
+) {
+    egui::Frame::new()
+        .fill(bg)
+        .stroke(Stroke::new(1.0_f32, border))
+        .corner_radius(CornerRadius::same(255))
+        .inner_margin(Margin::symmetric(8, 3))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                if let Some(dot) = dot_color {
+                    let (rect, _) =
+                        ui.allocate_exact_size(egui::vec2(7.0, 7.0), egui::Sense::hover());
+                    ui.painter().circle_filled(rect.center(), 3.5, dot);
+                }
+                ui.label(RichText::new(text).size(11.5).color(text_color).strong());
+            });
+        });
+}
+
+fn primary_button(ui: &mut egui::Ui, enabled: bool, label: &str) -> egui::Response {
+    let fill = if enabled { BLUE_ACCENT } else { BORDER_SUBTLE };
+    let text_color = if enabled { Color32::WHITE } else { TEXT_MUTED };
+    let btn = egui::Button::new(RichText::new(label).size(13.0).color(text_color).strong())
+        .fill(fill)
+        .stroke(Stroke::NONE)
+        .corner_radius(CornerRadius::same(8))
+        .min_size(egui::vec2(0.0, 30.0));
+    ui.add_enabled(enabled, btn)
+}
+
+fn soft_blue_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
+    let btn = egui::Button::new(RichText::new(label).size(12.5).color(BLUE_DARK).strong())
+        .fill(BLUE_SOFT_BG)
+        .stroke(Stroke::new(1.0_f32, BLUE_SOFT_BORDER))
+        .corner_radius(CornerRadius::same(8))
+        .min_size(egui::vec2(0.0, 28.0));
+    ui.add(btn)
+}
+
+fn secondary_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
+    let btn = egui::Button::new(RichText::new(label).size(12.5).color(TEXT_PRIMARY))
+        .fill(BG_SURFACE)
+        .stroke(Stroke::new(1.0_f32, BORDER_STRONG))
+        .corner_radius(CornerRadius::same(8))
+        .min_size(egui::vec2(0.0, 28.0));
+    ui.add(btn)
+}
+
+fn filter_pill(ui: &mut egui::Ui, selected: bool, label: &str) -> egui::Response {
+    let (fill, stroke, color) = if selected {
+        (
+            BLUE_SOFT_BG,
+            Stroke::new(1.0_f32, BLUE_SOFT_BORDER),
+            BLUE_ACCENT,
+        )
+    } else {
+        (BG_PILL, Stroke::new(1.0_f32, BORDER_SUBTLE), TEXT_MUTED)
+    };
+    let text = if selected {
+        RichText::new(label).size(12.0).color(color).strong()
+    } else {
+        RichText::new(label).size(12.0).color(color)
+    };
+    let btn = egui::Button::new(text)
+        .fill(fill)
+        .stroke(stroke)
+        .corner_radius(CornerRadius::same(255))
+        .min_size(egui::vec2(0.0, 25.0));
+    ui.add(btn)
+}
+
+fn header_bar_frame() -> egui::Frame {
+    egui::Frame::new()
+        .fill(BG_SURFACE)
+        .inner_margin(Margin::symmetric(18, 10))
+}
+
+fn draw_bottom_border(ui: &egui::Ui) {
+    let rect = ui.min_rect();
+    ui.painter().hline(
+        rect.x_range(),
+        rect.bottom(),
+        Stroke::new(1.0_f32, BORDER_SUBTLE),
+    );
+}
+
 pub struct NexRelayApp {
     runtime: Runtime,
     root: PathBuf,
     db: Connection,
+    theme_applied: bool,
     tab: NavTab,
+    files_tab: FilesSubTab,
 
     // Identity & peer state
     peer: Option<Peer>,
@@ -129,6 +316,7 @@ pub struct NexRelayApp {
     inbox_filter: InboxFilter,
     direction_filter: DirectionFilter,
     thumbnails: HashMap<i64, Option<egui::TextureHandle>>,
+    preview_modal: Option<PreviewModal>,
     staged_files: Vec<(String, PathBuf, u64)>,
     compose_text: String,
     active_transfer: Option<ActiveTransfer>,
@@ -207,7 +395,9 @@ impl NexRelayApp {
             runtime,
             root,
             db,
-            tab: NavTab::PairedPhone,
+            theme_applied: false,
+            tab: NavTab::Workspace,
+            files_tab: FilesSubTab::SharedFromPeer,
             peer,
             peer_fingerprint,
             peer_hint_ip,
@@ -233,6 +423,7 @@ impl NexRelayApp {
             inbox_filter: InboxFilter::All,
             direction_filter: DirectionFilter::All,
             thumbnails: HashMap::new(),
+            preview_modal: None,
             staged_files: Vec::new(),
             compose_text: String::new(),
             active_transfer: None,
@@ -321,9 +512,32 @@ impl NexRelayApp {
         }
     }
 
-    fn device_state_label(&self) -> (String, Color32) {
+    fn maybe_fetch_phone_roots(&mut self, ctx: &egui::Context) {
+        if self.peer.is_some()
+            && self.phone_roots.is_empty()
+            && !self.phone_browse_loading
+            && let Some(peer) = self.peer.clone()
+        {
+            self.phone_browse_loading = true;
+            net::spawn_list_roots(
+                &self.runtime,
+                peer,
+                self.effective_hint_ip(),
+                self.events(ctx),
+            );
+        }
+    }
+
+    fn status_badge(&self) -> StatusBadge {
         if self.peer.is_none() {
-            return ("Not paired".into(), Color32::from_rgb(148, 163, 184));
+            return StatusBadge {
+                text: "Not paired".into(),
+                bg: BG_PILL,
+                border: BORDER_SUBTLE,
+                dot: SLATE_DOT,
+                text_color: TEXT_MUTED,
+                sidebar_sub: "Not paired".into(),
+            };
         }
         if let Some(seen) = self.last_seen
             && seen.elapsed() < Duration::from_secs(45)
@@ -333,21 +547,37 @@ impl NexRelayApp {
                 .as_ref()
                 .map(|t| t.label())
                 .unwrap_or("Local network");
-            return (
-                format!("Reachable · {transport}"),
-                Color32::from_rgb(34, 197, 94),
-            );
+            let text = match self.reachable_rtt_ms {
+                Some(ms) => format!("{transport} · {ms} ms"),
+                None => transport.to_string(),
+            };
+            return StatusBadge {
+                text,
+                bg: EMERALD_BG,
+                border: Color32::from_rgb(167, 243, 208),
+                dot: EMERALD_ACCENT,
+                text_color: EMERALD_TEXT,
+                sidebar_sub: format!("{transport} · Paired"),
+            };
         }
         if self.listening {
-            return (
-                "Listening · Waiting for peer".into(),
-                Color32::from_rgb(245, 158, 11),
-            );
+            return StatusBadge {
+                text: "Listening".into(),
+                bg: AMBER_BG,
+                border: Color32::from_rgb(253, 230, 138),
+                dot: AMBER_ACCENT,
+                text_color: AMBER_TEXT,
+                sidebar_sub: "Waiting for peer".into(),
+            };
         }
-        (
-            "Offline · Listener stopped".into(),
-            Color32::from_rgb(239, 68, 68),
-        )
+        StatusBadge {
+            text: "Offline".into(),
+            bg: AMBER_BG,
+            border: Color32::from_rgb(253, 230, 138),
+            dot: AMBER_ACCENT,
+            text_color: AMBER_TEXT,
+            sidebar_sub: "Offline".into(),
+        }
     }
 
     fn poll_events(&mut self, ctx: &egui::Context) {
@@ -466,7 +696,7 @@ impl NexRelayApp {
                     if self.active_transfer.as_ref().is_some_and(|a| a.id == id) {
                         self.active_transfer = None;
                     }
-                    if !ok && self.tab != NavTab::PairedPhone {
+                    if !ok && self.tab != NavTab::Workspace {
                         self.error_banner = detail;
                     }
                 }
@@ -764,7 +994,7 @@ impl NexRelayApp {
             .ok()
             .and_then(|bytes| image::load_from_memory(&bytes).ok())
             .map(|img| {
-                let thumb = img.thumbnail(96, 96).to_rgba8();
+                let thumb = img.thumbnail(112, 112).to_rgba8();
                 let size = [thumb.width() as usize, thumb.height() as usize];
                 let color = egui::ColorImage::from_rgba_unmultiplied(size, thumb.as_raw());
                 ctx.load_texture(
@@ -776,10 +1006,38 @@ impl NexRelayApp {
         self.thumbnails.insert(item.id, loaded.clone());
         loaded
     }
+
+    fn open_preview_modal(&mut self, ctx: &egui::Context, item: &InboxItem, path: &Path) {
+        let texture = std::fs::read(path)
+            .ok()
+            .and_then(|bytes| image::load_from_memory(&bytes).ok())
+            .map(|img| {
+                let preview = img.thumbnail(1024, 1024).to_rgba8();
+                let size = [preview.width() as usize, preview.height() as usize];
+                let color = egui::ColorImage::from_rgba_unmultiplied(size, preview.as_raw());
+                ctx.load_texture(
+                    format!("preview-{}", item.id),
+                    color,
+                    egui::TextureOptions::LINEAR,
+                )
+            });
+        self.preview_modal = Some(PreviewModal {
+            title: item.title.clone(),
+            path: path.to_path_buf(),
+            size_bytes: item.size_bytes,
+            arrived: item.arrived.clone(),
+            texture,
+        });
+    }
 }
 
 impl eframe::App for NexRelayApp {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        if !self.theme_applied {
+            ctx.set_visuals(build_light_visuals());
+            self.theme_applied = true;
+        }
+
         self.poll_events(ctx);
         self.ensure_listener(ctx);
         self.poll_shared_clipboard(ctx);
@@ -805,88 +1063,185 @@ impl eframe::App for NexRelayApp {
         });
         if !dropped.is_empty() {
             self.queue_paths(&dropped);
-            self.tab = NavTab::PairedPhone;
+            self.tab = NavTab::Workspace;
         }
 
-        // Sidebar navigation
+        self.render_sidebar(ctx);
+
+        if self.tab == NavTab::Workspace {
+            self.render_workspace_composer(ctx);
+        }
+
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::new()
+                    .fill(BG_WORKSPACE)
+                    .inner_margin(Margin::ZERO),
+            )
+            .show(ctx, |ui| match self.tab {
+                NavTab::Workspace => self.render_workspace_body(ui, ctx),
+                NavTab::Files => self.render_files(ui, ctx),
+                NavTab::Devices => self.render_devices(ui, ctx),
+            });
+
+        self.render_preview_modal(ctx);
+    }
+}
+
+impl NexRelayApp {
+    fn render_error_banner(&mut self, ui: &mut egui::Ui) {
+        if self.error_banner.is_empty() {
+            return;
+        }
+        let err = self.error_banner.clone();
+        egui::Frame::new()
+            .fill(RED_BG)
+            .stroke(Stroke::new(1.0_f32, RED_ACCENT))
+            .corner_radius(CornerRadius::same(8))
+            .inner_margin(Margin::symmetric(12, 8))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(err).size(12.5).color(RED_TEXT));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if secondary_button(ui, "Dismiss").clicked() {
+                            self.error_banner.clear();
+                        }
+                    });
+                });
+            });
+    }
+
+    fn render_sidebar(&mut self, ctx: &egui::Context) {
+        let badge = self.status_badge();
         egui::SidePanel::left("sidebar")
             .resizable(false)
-            .exact_width(220.0)
+            .exact_width(224.0)
+            .frame(
+                egui::Frame::new()
+                    .fill(BG_WORKSPACE)
+                    .inner_margin(Margin::symmetric(14, 16)),
+            )
             .show(ctx, |ui| {
-                ui.add_space(12.0);
-                ui.label(RichText::new("NexRelay").size(22.0).strong());
-                ui.small("Offline local relay · No cloud");
-                ui.add_space(10.0);
-
-                // Paired device pill
-                let (state_text, dot_color) = self.device_state_label();
-                egui::Frame::group(ui.style())
-                    .inner_margin(8.0)
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            let (rect, _) = ui
-                                .allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
-                            ui.painter().circle_filled(rect.center(), 4.5, dot_color);
-                            let name = self
-                                .peer
-                                .as_ref()
-                                .map(|p| p.name.as_str())
-                                .unwrap_or("No paired device");
-                            ui.label(RichText::new(name).strong());
-                        });
-                        ui.small(state_text);
+                // Brand header: NR blue rounded badge + NexRelay + Local Workspace
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    let (rect, _) =
+                        ui.allocate_exact_size(egui::vec2(34.0, 34.0), egui::Sense::hover());
+                    ui.painter()
+                        .rect_filled(rect, CornerRadius::same(9), BLUE_ACCENT);
+                    ui.painter().text(
+                        rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        "NR",
+                        egui::FontId::proportional(14.5),
+                        Color32::WHITE,
+                    );
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 1.0;
+                        ui.label(
+                            RichText::new("NexRelay")
+                                .size(15.5)
+                                .color(TEXT_PRIMARY)
+                                .strong(),
+                        );
+                        ui.label(
+                            RichText::new("Local Workspace")
+                                .size(11.5)
+                                .color(TEXT_MUTED),
+                        );
                     });
+                });
 
-                ui.add_space(12.0);
-                for nav in [
-                    NavTab::PairedPhone,
-                    NavTab::Clipboard,
-                    NavTab::PhoneFiles,
-                    NavTab::FolderSync,
-                    NavTab::Downloads,
-                    NavTab::Devices,
-                ] {
+                ui.add_space(20.0);
+
+                // 3 navigation items
+                for nav in [NavTab::Workspace, NavTab::Files, NavTab::Devices] {
                     let selected = self.tab == nav;
-                    let label = nav.title(self.peer.as_ref());
-                    let btn =
-                        egui::Button::new(RichText::new(label).size(14.5).color(if selected {
-                            Color32::WHITE
-                        } else {
-                            ui.visuals().text_color()
-                        }))
-                        .min_size(egui::vec2(ui.available_width(), 32.0))
-                        .fill(if selected {
-                            Color32::from_rgb(37, 99, 235)
-                        } else {
-                            Color32::TRANSPARENT
-                        });
+                    let (fill, stroke, text_color) = if selected {
+                        (
+                            BLUE_SOFT_BG,
+                            Stroke::new(1.0_f32, BLUE_SOFT_BORDER),
+                            BLUE_ACCENT,
+                        )
+                    } else {
+                        (Color32::TRANSPARENT, Stroke::NONE, TEXT_PRIMARY)
+                    };
+                    let text = if selected {
+                        RichText::new(nav.label())
+                            .size(13.5)
+                            .color(text_color)
+                            .strong()
+                    } else {
+                        RichText::new(nav.label()).size(13.5).color(text_color)
+                    };
+                    let btn = egui::Button::new(text)
+                        .min_size(egui::vec2(ui.available_width(), 36.0))
+                        .fill(fill)
+                        .stroke(stroke)
+                        .corner_radius(CornerRadius::same(8));
                     if ui.add(btn).clicked() {
                         self.tab = nav;
-                        if nav == NavTab::PhoneFiles
-                            && self.peer.is_some()
-                            && self.phone_roots.is_empty()
-                            && !self.phone_browse_loading
-                        {
-                            self.phone_browse_loading = true;
-                            if let Some(peer) = self.peer.clone() {
-                                net::spawn_list_roots(
-                                    &self.runtime,
-                                    peer,
-                                    self.effective_hint_ip(),
-                                    self.events(ctx),
-                                );
-                            }
+                        if nav == NavTab::Files && self.files_tab == FilesSubTab::SharedFromPeer {
+                            self.maybe_fetch_phone_roots(ctx);
                         }
                     }
+                    ui.add_space(3.0);
                 }
 
+                // Bottom paired-device card & active transfer card
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-                    ui.add_space(8.0);
+                    egui::Frame::new()
+                        .fill(BG_SURFACE)
+                        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                        .corner_radius(CornerRadius::same(10))
+                        .inner_margin(Margin::same(10))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                let (rect, _) = ui.allocate_exact_size(
+                                    egui::vec2(8.0, 8.0),
+                                    egui::Sense::hover(),
+                                );
+                                ui.painter().circle_filled(rect.center(), 4.0, badge.dot);
+                                let name = self
+                                    .peer
+                                    .as_ref()
+                                    .map(|p| p.name.as_str())
+                                    .unwrap_or("No device paired");
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(name).size(13.0).color(TEXT_PRIMARY).strong(),
+                                    )
+                                    .truncate(),
+                                );
+                            });
+                            ui.add_space(2.0);
+                            ui.label(
+                                RichText::new(&badge.sidebar_sub)
+                                    .size(11.5)
+                                    .color(TEXT_MUTED),
+                            );
+                        });
+
                     if let Some(active) = &self.active_transfer {
-                        egui::Frame::group(ui.style())
-                            .inner_margin(8.0)
+                        ui.add_space(8.0);
+                        egui::Frame::new()
+                            .fill(BG_SURFACE)
+                            .stroke(Stroke::new(1.0_f32, BLUE_SOFT_BORDER))
+                            .corner_radius(CornerRadius::same(10))
+                            .inner_margin(Margin::same(10))
                             .show(ui, |ui| {
-                                ui.small(RichText::new(&active.label).strong());
+                                ui.set_width(ui.available_width());
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&active.label)
+                                            .size(12.0)
+                                            .color(TEXT_PRIMARY)
+                                            .strong(),
+                                    )
+                                    .truncate(),
+                                );
+                                ui.add_space(4.0);
                                 let frac = if active.total > 0 {
                                     (active.transferred as f32 / active.total as f32)
                                         .clamp(0.0, 1.0)
@@ -894,214 +1249,142 @@ impl eframe::App for NexRelayApp {
                                     0.0
                                 };
                                 ui.add(egui::ProgressBar::new(frac).show_percentage());
-                                if ui.button("Cancel").clicked() {
+                                ui.add_space(4.0);
+                                if secondary_button(ui, "Cancel").clicked() {
                                     active.cancel.store(true, Ordering::Relaxed);
                                 }
                             });
                     }
                 });
             });
-
-        // Main workspace panel
-        egui::CentralPanel::default().show(ctx, |ui| {
-            if !self.error_banner.is_empty() {
-                let err = self.error_banner.clone();
-                egui::Frame::new()
-                    .fill(Color32::from_rgba_unmultiplied(185, 28, 28, 45))
-                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(239, 68, 68)))
-                    .corner_radius(6.0)
-                    .inner_margin(8.0)
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(err).color(Color32::from_rgb(254, 202, 202)));
-                            if ui.small_button("Dismiss").clicked() {
-                                self.error_banner.clear();
-                            }
-                        });
-                    });
-                ui.add_space(6.0);
-            }
-
-            match self.tab {
-                NavTab::PairedPhone => self.render_paired_workspace(ui, ctx),
-                NavTab::Clipboard => self.render_clipboard(ui, ctx),
-                NavTab::PhoneFiles => self.render_phone_files(ui, ctx),
-                NavTab::FolderSync => self.render_folder_sync(ui),
-                NavTab::Downloads => self.render_downloads(ui, ctx),
-                NavTab::Devices => self.render_devices(ui, ctx),
-            }
-        });
     }
-}
 
-impl NexRelayApp {
-    fn render_paired_workspace(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+    fn render_workspace_body(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let peer_title = self.peer_label().to_string();
-        let (state_label, dot_color) = self.device_state_label();
+        let badge = self.status_badge();
 
-        // Paired phone header with connection status
-        egui::Frame::group(ui.style())
-            .inner_margin(10.0)
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    let (rect, _) =
-                        ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
-                    ui.painter().circle_filled(rect.center(), 5.5, dot_color);
-                    ui.label(RichText::new(&peer_title).size(19.0).strong());
-                    ui.label(format!("· {state_label}"));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if self.peer.is_some() {
-                            if ui.button("Check connection").clicked() {
-                                self.trigger_probe(ctx);
-                            }
-                        } else if ui.button("Pair phone").clicked() {
-                            self.tab = NavTab::Devices;
-                            self.adding_device = true;
+        // White top header (56px)
+        header_bar_frame().show(ui, |ui| {
+            ui.set_min_height(36.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                ui.label(
+                    RichText::new(&peer_title)
+                        .size(16.0)
+                        .color(TEXT_PRIMARY)
+                        .strong(),
+                );
+                pill_badge(
+                    ui,
+                    "Android Phone",
+                    BG_PILL,
+                    BORDER_SUBTLE,
+                    TEXT_MUTED,
+                    None,
+                );
+                pill_badge(
+                    ui,
+                    &badge.text,
+                    badge.bg,
+                    badge.border,
+                    badge.text_color,
+                    Some(badge.dot),
+                );
+
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if self.peer.is_some() {
+                        if secondary_button(ui, "Check connection").clicked() {
+                            self.trigger_probe(ctx);
                         }
-                    });
-                });
-            });
-
-        ui.add_space(8.0);
-
-        // Unified attachment + text/link composer
-        let hovering = ctx.input(|i| !i.raw.hovered_files.is_empty());
-        egui::Frame::new()
-            .fill(if hovering {
-                Color32::from_rgba_unmultiplied(37, 99, 235, 40)
-            } else {
-                Color32::from_rgba_unmultiplied(148, 163, 184, 14)
-            })
-            .stroke(Stroke::new(
-                if hovering { 1.5_f32 } else { 1.0_f32 },
-                if hovering {
-                    Color32::from_rgb(59, 130, 246)
-                } else {
-                    Color32::from_rgb(71, 85, 105)
-                },
-            ))
-            .corner_radius(8.0)
-            .inner_margin(10.0)
-            .show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new(format!("Share to {peer_title}")).strong());
-                    if ui.button("Choose files…").clicked()
+                    } else if primary_button(ui, true, "Pair device").clicked() {
+                        self.tab = NavTab::Devices;
+                        self.adding_device = true;
+                        self.local_ifaces = net::local_interfaces();
+                    }
+                    if soft_blue_button(ui, "+ Attach files").clicked()
                         && let Some(files) = rfd::FileDialog::new().pick_files()
                     {
                         self.queue_paths(&files);
                     }
-                    if ui.button("Choose folder…").clicked()
-                        && let Some(folder) = rfd::FileDialog::new().pick_folder()
-                    {
-                        self.queue_paths(&[folder]);
-                    }
-                    ui.small("or drag & drop files or folders here");
                 });
+            });
+        });
+        draw_bottom_border(ui);
 
-                if !self.staged_files.is_empty() {
-                    ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(format!("Attached ({} files)", self.staged_files.len()))
-                                .strong(),
-                        );
-                        if ui.button("Send files").clicked() {
-                            self.send_staged_files(ctx);
+        // Compact search & filter bar directly below header
+        egui::Frame::new()
+            .fill(BG_SURFACE)
+            .inner_margin(Margin::symmetric(18, 9))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.inbox_search)
+                            .hint_text("Search files, screenshots, links, notes, or clipboard…")
+                            .desired_width(270.0),
+                    );
+                    if !self.inbox_search.is_empty() && secondary_button(ui, "Clear").clicked() {
+                        self.inbox_search.clear();
+                    }
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let to_label = format!("To {peer_title}");
+                        let from_label = format!("From {peer_title}");
+                        if filter_pill(
+                            ui,
+                            self.direction_filter == DirectionFilter::Sent,
+                            &to_label,
+                        )
+                        .clicked()
+                        {
+                            self.direction_filter = DirectionFilter::Sent;
                         }
-                        if ui.button("Clear").clicked() {
-                            self.staged_files.clear();
+                        if filter_pill(
+                            ui,
+                            self.direction_filter == DirectionFilter::Received,
+                            &from_label,
+                        )
+                        .clicked()
+                        {
+                            self.direction_filter = DirectionFilter::Received;
+                        }
+                        if filter_pill(ui, self.direction_filter == DirectionFilter::All, "All")
+                            .clicked()
+                        {
+                            self.direction_filter = DirectionFilter::All;
                         }
                     });
-                    let mut remove_idx = None;
-                    egui::ScrollArea::vertical()
-                        .id_salt("staged_files")
-                        .max_height(105.0)
-                        .show(ui, |ui| {
-                            for (idx, (name, _, size)) in self.staged_files.iter().enumerate() {
-                                ui.horizontal(|ui| {
-                                    ui.label(format!("{name} ({})", format_bytes(*size)));
-                                    if ui.small_button("Remove").clicked() {
-                                        remove_idx = Some(idx);
-                                    }
-                                });
-                            }
-                        });
-                    if let Some(idx) = remove_idx {
-                        self.staged_files.remove(idx);
-                    }
-                }
+                });
 
                 ui.add_space(6.0);
-                ui.add(
-                    egui::TextEdit::multiline(&mut self.compose_text)
-                        .hint_text("Write a note or paste a link (https://...)…")
-                        .desired_rows(2)
-                        .desired_width(f32::INFINITY),
-                );
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    if ui.button("Paste").clicked()
-                        && let Ok(mut cb) = arboard::Clipboard::new()
-                        && let Ok(text) = cb.get_text()
-                    {
-                        self.compose_text = text;
-                    }
-                    let can_send = !self.compose_text.trim().is_empty();
-                    if ui
-                        .add_enabled(can_send, egui::Button::new("Send"))
-                        .clicked()
-                    {
-                        let text = self.compose_text.trim().to_string();
-                        if !text.is_empty() {
-                            self.send_share_item(ctx, Share::Text { text });
-                            self.compose_text.clear();
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    for (f, label) in [
+                        (InboxFilter::All, "All"),
+                        (InboxFilter::Files, "Files"),
+                        (InboxFilter::Screenshots, "Screenshots"),
+                        (InboxFilter::Photos, "Photos"),
+                        (InboxFilter::NotesAndLinks, "Notes & Links"),
+                        (InboxFilter::Clipboard, "Clipboard"),
+                    ] {
+                        if filter_pill(ui, self.inbox_filter == f, label).clicked() {
+                            self.inbox_filter = f;
                         }
-                    }
-                    if self.peer.is_none() {
-                        ui.small("Pair your phone under Devices to send.");
                     }
                 });
             });
+        draw_bottom_border(ui);
 
-        ui.add_space(10.0);
+        if !self.error_banner.is_empty() {
+            egui::Frame::new()
+                .fill(BG_WORKSPACE)
+                .inner_margin(Margin::symmetric(18, 8))
+                .show(ui, |ui| {
+                    self.render_error_banner(ui);
+                });
+        }
 
-        // Search & filters for unified timeline
-        ui.horizontal(|ui| {
-            ui.label("Search:");
-            ui.add(
-                egui::TextEdit::singleline(&mut self.inbox_search)
-                    .hint_text("Search files, screenshots, links, notes, or clipboard…")
-                    .desired_width(300.0),
-            );
-            if !self.inbox_search.is_empty() && ui.button("Clear").clicked() {
-                self.inbox_search.clear();
-            }
-        });
-        ui.add_space(4.0);
-        ui.horizontal_wrapped(|ui| {
-            for (f, label) in [
-                (InboxFilter::All, "All"),
-                (InboxFilter::Files, "Files"),
-                (InboxFilter::Screenshots, "Screenshots"),
-                (InboxFilter::Photos, "Photos"),
-                (InboxFilter::NotesAndLinks, "Notes & Links"),
-                (InboxFilter::Clipboard, "Clipboard"),
-            ] {
-                ui.selectable_value(&mut self.inbox_filter, f, label);
-            }
-            ui.separator();
-            let to_label = format!("To {peer_title}");
-            let from_label = format!("From {peer_title}");
-            ui.selectable_value(&mut self.direction_filter, DirectionFilter::All, "All");
-            ui.selectable_value(
-                &mut self.direction_filter,
-                DirectionFilter::Received,
-                from_label,
-            );
-            ui.selectable_value(&mut self.direction_filter, DirectionFilter::Sent, to_label);
-        });
-        ui.separator();
-
+        // Scrollable timeline on #F8FAFC
         let query = self.inbox_search.trim().to_ascii_lowercase();
         let filtered: Vec<InboxItem> = self
             .inbox_items
@@ -1134,15 +1417,29 @@ impl NexRelayApp {
             .cloned()
             .collect();
 
-        egui::ScrollArea::vertical()
-            .id_salt("timeline_scroll")
+        egui::Frame::new()
+            .fill(BG_WORKSPACE)
+            .inner_margin(Margin::symmetric(18, 12))
             .show(ui, |ui| {
-                if filtered.is_empty() {
-                    ui.label("No items yet. Send a file, screenshot, link, note, or clipboard item above.");
-                }
-                for item in &filtered {
-                    self.render_timeline_row(ui, ctx, item);
-                }
+                egui::ScrollArea::vertical()
+                    .id_salt("timeline_scroll")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        if filtered.is_empty() {
+                            card_frame().show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.label(
+                                    RichText::new("No items yet. Send a file, screenshot, link, note, or clipboard item below, or drag & drop files anywhere.")
+                                        .size(13.0)
+                                        .color(TEXT_MUTED),
+                                );
+                            });
+                            return;
+                        }
+                        for item in &filtered {
+                            self.render_timeline_row(ui, ctx, item);
+                        }
+                    });
             });
     }
 
@@ -1154,368 +1451,713 @@ impl NexRelayApp {
         } else {
             item.sender.clone()
         };
-        let direction_label = if item.direction == "sent" {
+        let is_sent = item.direction == "sent";
+        let direction_label = if is_sent {
             format!("To {peer_name}")
         } else {
             format!("From {peer_name}")
         };
         let status_label = item.delivery_status_label();
-        let status_color = if item.is_sending() {
-            Color32::from_rgb(59, 130, 246)
+        let (status_bg, status_border, status_text) = if item.is_sending() {
+            (BLUE_SOFT_BG, BLUE_SOFT_BORDER, BLUE_DARK)
         } else if item.is_failed() {
-            Color32::from_rgb(239, 68, 68)
+            (RED_BG, Color32::from_rgb(254, 202, 202), RED_TEXT)
         } else {
-            Color32::from_rgb(34, 197, 94)
+            (EMERALD_BG, Color32::from_rgb(167, 243, 208), EMERALD_TEXT)
         };
 
-        egui::Frame::group(ui.style())
-            .inner_margin(8.0)
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    if let Some(tex) = thumb {
-                        ui.image((tex.id(), egui::vec2(52.0, 52.0)));
-                    }
-                    ui.vertical(|ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(RichText::new(&item.title).strong());
-                            ui.small(format!("[{}]", cat.label()));
-                            ui.small(direction_label);
-                            ui.small(RichText::new(status_label).color(status_color).strong());
-                        });
+        let avail = ui.available_width();
+        let card_w = (avail * 0.78).clamp(260.0, 480.0).min(avail);
 
-                        let size_str = item
-                            .size_bytes
-                            .map(|b| format!(" · {}", format_bytes(b.max(0) as u64)))
-                            .unwrap_or_default();
-                        ui.small(format!("{}{}", item.arrived, size_str));
+        ui.horizontal(|ui| {
+            if is_sent {
+                let pad = (avail - card_w).max(0.0);
+                if pad > 0.0 {
+                    ui.add_space(pad);
+                }
+            }
+            ui.allocate_ui_with_layout(
+                egui::vec2(card_w, 0.0),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    egui::Frame::new()
+                        .fill(BG_SURFACE)
+                        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                        .corner_radius(CornerRadius::same(12))
+                        .inner_margin(Margin::same(12))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
 
-                        if item.is_sending()
-                            && let Some(inflight) = self.in_flight_items.get(&item.id)
-                        {
-                            let frac = if inflight.total > 0 {
-                                (inflight.transferred as f32 / inflight.total as f32)
-                                    .clamp(0.0, 1.0)
-                            } else {
-                                0.0
-                            };
-                            ui.horizontal(|ui| {
-                                if inflight.total > 0 {
-                                    ui.add(
-                                        egui::ProgressBar::new(frac)
-                                            .desired_width(180.0)
-                                            .show_percentage(),
+                            // Top badge row: direction, category, status
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                if is_sent {
+                                    pill_badge(
+                                        ui,
+                                        &direction_label,
+                                        BLUE_SOFT_BG,
+                                        BLUE_SOFT_BORDER,
+                                        BLUE_DARK,
+                                        None,
                                     );
-                                    ui.small(format!(
-                                        "{} / {}",
-                                        format_bytes(inflight.transferred),
-                                        format_bytes(inflight.total)
-                                    ));
                                 } else {
-                                    ui.spinner();
-                                    ui.small("Sending…");
+                                    pill_badge(
+                                        ui,
+                                        &direction_label,
+                                        BG_PILL,
+                                        BORDER_SUBTLE,
+                                        TEXT_PRIMARY,
+                                        None,
+                                    );
                                 }
-                                if ui.small_button("Cancel").clicked() {
-                                    inflight.cancel.store(true, Ordering::Relaxed);
-                                }
+                                pill_badge(
+                                    ui,
+                                    cat.label(),
+                                    BG_PILL,
+                                    BORDER_SUBTLE,
+                                    TEXT_MUTED,
+                                    None,
+                                );
+                                pill_badge(
+                                    ui,
+                                    status_label,
+                                    status_bg,
+                                    status_border,
+                                    status_text,
+                                    None,
+                                );
                             });
-                        } else if item.is_failed()
-                            && let Some(detail) = &item.receipt_detail
-                            && !detail.is_empty()
-                        {
-                            ui.small(RichText::new(detail).color(Color32::from_rgb(248, 113, 113)));
-                        }
 
-                        ui.horizontal_wrapped(|ui| {
-                            if let Some(path) = &item.file {
-                                if path.exists() {
-                                    if ui.button("Open").clicked()
-                                        && let Err(e) = storage::open_local_file(path)
-                                    {
-                                        self.error_banner = e.to_string();
+                            ui.add_space(8.0);
+
+                            // Main content row (with optional clickable thumbnail)
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 10.0;
+                                if let Some(tex) = thumb {
+                                    let img = egui::Image::new((tex.id(), egui::vec2(56.0, 56.0)))
+                                        .corner_radius(CornerRadius::same(8))
+                                        .sense(egui::Sense::click());
+                                    let resp = ui.add(img).on_hover_text("Click to preview");
+                                    if resp.hovered() {
+                                        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
                                     }
-                                    if ui.button("Show in folder").clicked()
-                                        && let Err(e) = storage::reveal_local_file(path)
+                                    if resp.clicked()
+                                        && let Some(path) = item.file.as_deref()
                                     {
-                                        self.error_banner = e.to_string();
+                                        self.open_preview_modal(ctx, item, path);
                                     }
-                                } else {
-                                    ui.small("File moved or removed from local storage.");
                                 }
-                            } else {
-                                if cat == ItemCategory::Link
-                                    && let Some(url) = item.link_url()
-                                    && ui.button("Open link").clicked()
-                                    && let Err(e) = storage::open_validated_url(url)
-                                {
-                                    self.error_banner = e.to_string();
-                                }
-                                let copy_target = CopyFeedbackTarget::Timeline(item.id);
-                                if ui.button("Copy").clicked() {
-                                    let text = item
-                                        .link_url()
-                                        .map(str::to_string)
-                                        .unwrap_or_else(|| item.title.clone());
-                                    self.copy_text_with_feedback(ctx, text, copy_target.clone());
-                                }
-                                if self.is_copied_recently(&copy_target) {
-                                    ui.small(
-                                        RichText::new("Copied")
-                                            .color(Color32::from_rgb(34, 197, 94)),
+                                ui.vertical(|ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(&item.title)
+                                                .size(13.5)
+                                                .color(TEXT_PRIMARY)
+                                                .strong(),
+                                        )
+                                        .wrap(),
                                     );
-                                }
-                            }
-                        });
-                    });
-                });
-            });
-        ui.add_space(4.0);
-    }
-
-    fn render_clipboard(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        ui.heading("Clipboard");
-        ui.add_space(6.0);
-        ui.horizontal_wrapped(|ui| {
-            if ui.button("Send clipboard").clicked() {
-                self.send_clipboard_now(ctx);
-            }
-            let prev = self.shared_clipboard;
-            ui.checkbox(
-                &mut self.shared_clipboard,
-                "Opt-in shared clipboard (auto-sync while NexRelay is open)",
-            );
-            if self.shared_clipboard != prev {
-                let _ = storage::set_setting(
-                    &self.db,
-                    "shared_clipboard",
-                    if self.shared_clipboard {
-                        "true"
-                    } else {
-                        "false"
-                    },
-                );
-                if self.shared_clipboard {
-                    self.last_clipboard_seen = arboard::Clipboard::new()
-                        .ok()
-                        .and_then(|mut c| c.get_text().ok());
-                }
-            }
-        });
-        ui.small("Shared clipboard is opt-in and off by default. On Android 10+, background clipboard reads are restricted by the OS, so use the explicit Send clipboard button on the phone when needed.");
-        ui.separator();
-
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            if self.clipboard_entries.is_empty() {
-                ui.label("No clipboard items sent or received yet.");
-            }
-            for (idx, entry) in self.clipboard_entries.clone().into_iter().enumerate() {
-                let dir_label = if entry.direction == "sent" {
-                    format!("To {}", entry.peer_name)
-                } else {
-                    format!("From {}", entry.peer_name)
-                };
-                egui::Frame::group(ui.style())
-                    .inner_margin(8.0)
-                    .show(ui, |ui| {
-                        ui.label(&entry.text);
-                        ui.small(format!("{dir_label} · {}", entry.created_at));
-                        ui.horizontal(|ui| {
-                            let target = CopyFeedbackTarget::Clipboard(idx);
-                            if ui.button("Copy").clicked() {
-                                self.copy_text_with_feedback(
-                                    ctx,
-                                    entry.text.clone(),
-                                    target.clone(),
-                                );
-                            }
-                            if self.is_copied_recently(&target) {
-                                ui.small(
-                                    RichText::new("Copied").color(Color32::from_rgb(34, 197, 94)),
-                                );
-                            }
-                            if ui.button("Send again").clicked() {
-                                let text = entry.text.clone();
-                                self.send_share_item(ctx, Share::Clipboard { text });
-                            }
-                        });
-                    });
-                ui.add_space(4.0);
-            }
-        });
-    }
-
-    fn render_phone_files(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        ui.heading("Phone files");
-        ui.add_space(6.0);
-        if self.peer.is_none() {
-            ui.label("Pair your phone under Devices to browse folders you grant on Android.");
-            return;
-        }
-        ui.horizontal_wrapped(|ui| {
-            if ui.button("Refresh folders").clicked()
-                && let Some(peer) = self.peer.clone()
-            {
-                self.phone_browse_loading = true;
-                self.phone_current_root = None;
-                self.phone_listing = None;
-                self.phone_breadcrumbs.clear();
-                net::spawn_list_roots(
-                    &self.runtime,
-                    peer,
-                    self.effective_hint_ip(),
-                    self.events(ctx),
-                );
-            }
-            if self.phone_current_root.is_some() && ui.button("All granted folders").clicked() {
-                self.phone_current_root = None;
-                self.phone_listing = None;
-                self.phone_breadcrumbs.clear();
-            }
-            if self.phone_browse_loading {
-                ui.spinner();
-                ui.small("Contacting phone…");
-            }
-        });
-        if !self.phone_browse_error.is_empty() {
-            ui.label(
-                RichText::new(&self.phone_browse_error).color(Color32::from_rgb(248, 113, 113)),
-            );
-        }
-        ui.separator();
-
-        if let Some(root) = self.phone_current_root.clone() {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(&root.name).strong());
-                for (idx, (fid, fname)) in self.phone_breadcrumbs.clone().into_iter().enumerate() {
-                    ui.label(">");
-                    if ui.small_button(&fname).clicked()
-                        && let Some(peer) = self.peer.clone()
-                    {
-                        self.phone_breadcrumbs.truncate(idx + 1);
-                        self.phone_browse_loading = true;
-                        net::spawn_list_folder(
-                            &self.runtime,
-                            peer,
-                            self.effective_hint_ip(),
-                            root.id.clone(),
-                            Some(fid),
-                            self.events(ctx),
-                        );
-                    }
-                }
-            });
-            ui.add_space(4.0);
-            if let Some(listing) = self.phone_listing.clone() {
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    if listing.entries.is_empty() {
-                        ui.label("This folder is empty.");
-                    }
-                    for entry in listing.entries {
-                        egui::Frame::group(ui.style())
-                            .inner_margin(8.0)
-                            .show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    let kind = if entry.is_dir { "[Folder]" } else { "[File]" };
-                                    ui.label(format!("{kind} {}", entry.name));
-                                    if !entry.is_dir {
-                                        ui.small(format_bytes(entry.size));
-                                    }
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            if entry.is_dir {
-                                                if ui.button("Open").clicked()
-                                                    && let Some(peer) = self.peer.clone()
-                                                {
-                                                    self.phone_breadcrumbs.push((
-                                                        entry.id.clone(),
-                                                        entry.name.clone(),
-                                                    ));
-                                                    self.phone_browse_loading = true;
-                                                    net::spawn_list_folder(
-                                                        &self.runtime,
-                                                        peer,
-                                                        self.effective_hint_ip(),
-                                                        root.id.clone(),
-                                                        Some(entry.id.clone()),
-                                                        self.events(ctx),
-                                                    );
-                                                }
-                                            } else {
-                                                if ui.button("Save to folder…").clicked()
-                                                    && let Some(folder) =
-                                                        rfd::FileDialog::new().pick_folder()
-                                                    && let Some(peer) = self.peer.clone()
-                                                {
-                                                    let (id, cancel) = net::spawn_pull_file(
-                                                        &self.runtime,
-                                                        peer,
-                                                        self.effective_hint_ip(),
-                                                        root.id.clone(),
-                                                        entry.id.clone(),
-                                                        entry.name.clone(),
-                                                        Some(folder),
-                                                        self.root.clone(),
-                                                        self.events(ctx),
-                                                    );
-                                                    self.active_transfer = Some(ActiveTransfer {
-                                                        id,
-                                                        label: format!("Copying {}", entry.name),
-                                                        transferred: 0,
-                                                        total: entry.size,
-                                                        cancel,
-                                                    });
-                                                }
-                                                if ui.button("Copy to PC").clicked()
-                                                    && let Some(peer) = self.peer.clone()
-                                                {
-                                                    let (id, cancel) = net::spawn_pull_file(
-                                                        &self.runtime,
-                                                        peer,
-                                                        self.effective_hint_ip(),
-                                                        root.id.clone(),
-                                                        entry.id.clone(),
-                                                        entry.name.clone(),
-                                                        None,
-                                                        self.root.clone(),
-                                                        self.events(ctx),
-                                                    );
-                                                    self.active_transfer = Some(ActiveTransfer {
-                                                        id,
-                                                        label: format!("Copying {}", entry.name),
-                                                        transferred: 0,
-                                                        total: entry.size,
-                                                        cancel,
-                                                    });
-                                                }
-                                            }
-                                        },
+                                    ui.add_space(2.0);
+                                    let size_str = item
+                                        .size_bytes
+                                        .map(|b| format!(" · {}", format_bytes(b.max(0) as u64)))
+                                        .unwrap_or_default();
+                                    ui.label(
+                                        RichText::new(format!("{}{}", item.arrived, size_str))
+                                            .size(11.5)
+                                            .color(TEXT_MUTED),
                                     );
                                 });
                             });
-                        ui.add_space(4.0);
-                    }
-                });
-            }
-        } else {
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                if self.phone_roots.is_empty() {
-                    ui.label("No granted folders visible yet. On Android, open Files & Sync → Phone files and tap Grant folder access, then click Refresh folders.");
-                }
-                for root in self.phone_roots.clone() {
-                    egui::Frame::group(ui.style())
-                        .inner_margin(8.0)
+
+                            // In-flight progress bar or error detail
+                            if item.is_sending()
+                                && let Some(inflight) = self.in_flight_items.get(&item.id)
+                            {
+                                ui.add_space(8.0);
+                                let frac = if inflight.total > 0 {
+                                    (inflight.transferred as f32 / inflight.total as f32)
+                                        .clamp(0.0, 1.0)
+                                } else {
+                                    0.0
+                                };
+                                ui.horizontal(|ui| {
+                                    if inflight.total > 0 {
+                                        ui.add(
+                                            egui::ProgressBar::new(frac)
+                                                .desired_width(180.0)
+                                                .show_percentage(),
+                                        );
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "{} / {}",
+                                                format_bytes(inflight.transferred),
+                                                format_bytes(inflight.total)
+                                            ))
+                                            .size(11.5)
+                                            .color(TEXT_MUTED),
+                                        );
+                                    } else {
+                                        ui.spinner();
+                                        ui.label(
+                                            RichText::new("Sending…").size(11.5).color(TEXT_MUTED),
+                                        );
+                                    }
+                                    if secondary_button(ui, "Cancel").clicked() {
+                                        inflight.cancel.store(true, Ordering::Relaxed);
+                                    }
+                                });
+                            } else if item.is_failed()
+                                && let Some(detail) = &item.receipt_detail
+                                && !detail.is_empty()
+                            {
+                                ui.add_space(6.0);
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(detail).size(11.5).color(RED_TEXT),
+                                    )
+                                    .wrap(),
+                                );
+                            }
+
+                            ui.add_space(8.0);
+
+                            // Actions
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                if let Some(path) = &item.file {
+                                    if path.exists() {
+                                        if secondary_button(ui, "Open").clicked()
+                                            && let Err(e) = storage::open_local_file(path)
+                                        {
+                                            self.error_banner = e.to_string();
+                                        }
+                                        if secondary_button(ui, "Show in folder").clicked()
+                                            && let Err(e) = storage::reveal_local_file(path)
+                                        {
+                                            self.error_banner = e.to_string();
+                                        }
+                                    } else {
+                                        ui.label(
+                                            RichText::new(
+                                                "File moved or removed from local storage.",
+                                            )
+                                            .size(11.5)
+                                            .color(TEXT_MUTED),
+                                        );
+                                    }
+                                } else {
+                                    if cat == ItemCategory::Link
+                                        && let Some(url) = item.link_url()
+                                        && soft_blue_button(ui, "Open link").clicked()
+                                        && let Err(e) = storage::open_validated_url(url)
+                                    {
+                                        self.error_banner = e.to_string();
+                                    }
+                                    let copy_target = CopyFeedbackTarget::Timeline(item.id);
+                                    if secondary_button(ui, "Copy").clicked() {
+                                        let text = item
+                                            .link_url()
+                                            .map(str::to_string)
+                                            .unwrap_or_else(|| item.title.clone());
+                                        self.copy_text_with_feedback(
+                                            ctx,
+                                            text,
+                                            copy_target.clone(),
+                                        );
+                                    }
+                                    if self.is_copied_recently(&copy_target) {
+                                        ui.label(
+                                            RichText::new("Copied")
+                                                .size(12.0)
+                                                .color(EMERALD_TEXT)
+                                                .strong(),
+                                        );
+                                    }
+                                }
+                            });
+                        });
+                },
+            );
+        });
+        ui.add_space(8.0);
+    }
+
+    fn render_workspace_composer(&mut self, ctx: &egui::Context) {
+        let hovering = ctx.input(|i| !i.raw.hovered_files.is_empty());
+        let border_color = if hovering { BLUE_ACCENT } else { BORDER_SUBTLE };
+
+        egui::TopBottomPanel::bottom("workspace_composer")
+            .frame(
+                egui::Frame::new()
+                    .fill(BG_SURFACE)
+                    .stroke(Stroke::new(1.0_f32, border_color))
+                    .inner_margin(Margin::symmetric(18, 12)),
+            )
+            .show(ctx, |ui| {
+                if hovering {
+                    egui::Frame::new()
+                        .fill(BLUE_SOFT_BG)
+                        .stroke(Stroke::new(1.0_f32, BLUE_SOFT_BORDER))
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(Margin::symmetric(10, 6))
                         .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(
+                                RichText::new(
+                                    "Drop files or folders anywhere to stage for sending",
+                                )
+                                .size(12.5)
+                                .color(BLUE_DARK)
+                                .strong(),
+                            );
+                        });
+                    ui.add_space(8.0);
+                }
+
+                // Staged files bar (W2 pattern)
+                if !self.staged_files.is_empty() {
+                    let total_size: u64 = self.staged_files.iter().map(|(_, _, s)| *s).sum();
+                    let summary = if self.staged_files.len() == 1 {
+                        let (name, _, size) = &self.staged_files[0];
+                        format!("Staged: {name} ({})", format_bytes(*size))
+                    } else {
+                        format!(
+                            "Staged: {} files ({})",
+                            self.staged_files.len(),
+                            format_bytes(total_size)
+                        )
+                    };
+
+                    egui::Frame::new()
+                        .fill(BLUE_SOFT_BG)
+                        .stroke(Stroke::new(1.0_f32, BLUE_SOFT_BORDER))
+                        .corner_radius(CornerRadius::same(10))
+                        .inner_margin(Margin::symmetric(12, 8))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
                             ui.horizontal(|ui| {
-                                ui.label(RichText::new(&root.name).strong());
+                                ui.label(
+                                    RichText::new(summary).size(12.5).color(BLUE_DARK).strong(),
+                                );
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
-                                        if ui.button("Browse").clicked()
+                                        if primary_button(ui, true, "Send").clicked() {
+                                            self.send_staged_files(ctx);
+                                        }
+                                        if secondary_button(ui, "Clear").clicked() {
+                                            self.staged_files.clear();
+                                        }
+                                    },
+                                );
+                            });
+
+                            if !self.staged_files.is_empty() {
+                                ui.add_space(4.0);
+                                let mut remove_idx = None;
+                                egui::ScrollArea::vertical()
+                                    .id_salt("staged_files")
+                                    .max_height(84.0)
+                                    .show(ui, |ui| {
+                                        for (idx, (name, _, size)) in
+                                            self.staged_files.iter().enumerate()
+                                        {
+                                            ui.horizontal(|ui| {
+                                                ui.label(
+                                                    RichText::new(format!(
+                                                        "{name} ({})",
+                                                        format_bytes(*size)
+                                                    ))
+                                                    .size(12.0)
+                                                    .color(TEXT_PRIMARY),
+                                                );
+                                                if ui
+                                                    .small_button(
+                                                        RichText::new("Remove")
+                                                            .size(11.5)
+                                                            .color(TEXT_MUTED),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    remove_idx = Some(idx);
+                                                }
+                                            });
+                                        }
+                                    });
+                                if let Some(idx) = remove_idx {
+                                    self.staged_files.remove(idx);
+                                }
+                            }
+                        });
+                    ui.add_space(8.0);
+                }
+
+                // Composer quick actions row
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    if secondary_button(ui, "+ Attach").clicked()
+                        && let Some(files) = rfd::FileDialog::new().pick_files()
+                    {
+                        self.queue_paths(&files);
+                    }
+                    if secondary_button(ui, "+ Folder…").clicked()
+                        && let Some(folder) = rfd::FileDialog::new().pick_folder()
+                    {
+                        self.queue_paths(&[folder]);
+                    }
+                    if soft_blue_button(ui, "Send clipboard").clicked() {
+                        self.send_clipboard_now(ctx);
+                    }
+                    if self.peer.is_none() {
+                        ui.label(
+                            RichText::new("Pair a device under Devices to send.")
+                                .size(12.0)
+                                .color(TEXT_MUTED),
+                        );
+                    }
+                });
+
+                ui.add_space(8.0);
+
+                // Input + Paste + Send row
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    let input_w = (ui.available_width() - 144.0).max(160.0);
+                    ui.add_sized(
+                        [input_w, 46.0],
+                        egui::TextEdit::multiline(&mut self.compose_text)
+                            .hint_text("Write a note, paste a URL, or drag & drop files here…")
+                            .desired_rows(2),
+                    );
+                    if secondary_button(ui, "Paste").clicked()
+                        && let Ok(mut cb) = arboard::Clipboard::new()
+                        && let Ok(text) = cb.get_text()
+                    {
+                        self.compose_text = text;
+                    }
+                    let has_text = !self.compose_text.trim().is_empty();
+                    let has_files = !self.staged_files.is_empty();
+                    if primary_button(ui, has_text || has_files, "Send").clicked() {
+                        if has_files {
+                            self.send_staged_files(ctx);
+                        }
+                        if has_text {
+                            let text = self.compose_text.trim().to_string();
+                            if !text.is_empty() && self.send_share_item(ctx, Share::Text { text }) {
+                                self.compose_text.clear();
+                            }
+                        }
+                    }
+                });
+            });
+    }
+
+    fn render_preview_modal(&mut self, ctx: &egui::Context) {
+        let Some(modal) = &self.preview_modal else {
+            return;
+        };
+
+        let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        let screen = ctx.viewport_rect();
+
+        egui::Area::new(egui::Id::new("preview_backdrop"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(screen.min)
+            .show(ctx, |ui| {
+                let (rect, resp) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
+                ui.painter()
+                    .rect_filled(rect, CornerRadius::ZERO, Color32::from_black_alpha(120));
+                if resp.clicked() {
+                    close = true;
+                }
+            });
+
+        let title = modal.title.clone();
+        let path = modal.path.clone();
+        let size_str = modal
+            .size_bytes
+            .map(|b| format!(" · {}", format_bytes(b.max(0) as u64)))
+            .unwrap_or_default();
+        let meta = format!("{}{}", modal.arrived, size_str);
+        let tex_info = modal.texture.as_ref().map(|t| (t.id(), t.size_vec2()));
+
+        egui::Window::new("Image preview")
+            .id(egui::Id::new("preview_window"))
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .order(egui::Order::Foreground)
+            .frame(
+                egui::Frame::new()
+                    .fill(BG_SURFACE)
+                    .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                    .corner_radius(CornerRadius::same(12))
+                    .inner_margin(Margin::same(16)),
+            )
+            .show(ctx, |ui| {
+                let max_w = (screen.width() * 0.78).clamp(320.0, 760.0);
+                let max_h = (screen.height() * 0.62).clamp(200.0, 520.0);
+                ui.set_max_width(max_w);
+
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label(
+                            RichText::new(&title)
+                                .size(15.0)
+                                .color(TEXT_PRIMARY)
+                                .strong(),
+                        );
+                        ui.label(RichText::new(&meta).size(11.5).color(TEXT_MUTED));
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if secondary_button(ui, "Close").clicked() {
+                            close = true;
+                        }
+                    });
+                });
+
+                ui.add_space(10.0);
+
+                if let Some((tex_id, orig)) = tex_info {
+                    let scale = (max_w / orig.x.max(1.0))
+                        .min(max_h / orig.y.max(1.0))
+                        .min(1.0);
+                    let display_size = orig * scale;
+                    ui.centered_and_justified(|ui| {
+                        ui.add(
+                            egui::Image::new((tex_id, display_size))
+                                .corner_radius(CornerRadius::same(8)),
+                        );
+                    });
+                } else {
+                    ui.label(
+                        RichText::new("Preview unavailable for this file.")
+                            .size(13.0)
+                            .color(TEXT_MUTED),
+                    );
+                }
+
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    if path.exists() {
+                        if primary_button(ui, true, "Open in system app").clicked()
+                            && let Err(e) = storage::open_local_file(&path)
+                        {
+                            self.error_banner = e.to_string();
+                        }
+                        if secondary_button(ui, "Show in folder").clicked()
+                            && let Err(e) = storage::reveal_local_file(&path)
+                        {
+                            self.error_banner = e.to_string();
+                        }
+                    } else {
+                        ui.label(
+                            RichText::new("File moved or removed from local storage.")
+                                .size(12.0)
+                                .color(TEXT_MUTED),
+                        );
+                    }
+                });
+            });
+
+        if close {
+            self.preview_modal = None;
+        }
+    }
+
+    fn render_files(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let shared_label = format!("Shared from {}", self.peer_label());
+
+        // Top white header with 3 segmented sub-tabs
+        header_bar_frame().show(ui, |ui| {
+            ui.set_min_height(36.0);
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Files")
+                        .size(17.0)
+                        .color(TEXT_PRIMARY)
+                        .strong(),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    egui::Frame::new()
+                        .fill(BG_PILL)
+                        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                        .corner_radius(CornerRadius::same(9))
+                        .inner_margin(Margin::same(3))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 2.0;
+                                for (sub, label) in [
+                                    (FilesSubTab::SharedFromPeer, shared_label.as_str()),
+                                    (FilesSubTab::FolderSync, "Folder sync"),
+                                    (FilesSubTab::Downloads, "Downloads"),
+                                ] {
+                                    let active = self.files_tab == sub;
+                                    let (fill, stroke, color) = if active {
+                                        (
+                                            BG_SURFACE,
+                                            Stroke::new(1.0_f32, BORDER_SUBTLE),
+                                            TEXT_PRIMARY,
+                                        )
+                                    } else {
+                                        (Color32::TRANSPARENT, Stroke::NONE, TEXT_MUTED)
+                                    };
+                                    let text = if active {
+                                        RichText::new(label).size(12.5).color(color).strong()
+                                    } else {
+                                        RichText::new(label).size(12.5).color(color)
+                                    };
+                                    let btn = egui::Button::new(text)
+                                        .fill(fill)
+                                        .stroke(stroke)
+                                        .corner_radius(CornerRadius::same(7))
+                                        .min_size(egui::vec2(0.0, 26.0));
+                                    if ui.add(btn).clicked() {
+                                        self.files_tab = sub;
+                                        if sub == FilesSubTab::SharedFromPeer {
+                                            self.maybe_fetch_phone_roots(ctx);
+                                        }
+                                    }
+                                }
+                            });
+                        });
+                });
+            });
+        });
+        draw_bottom_border(ui);
+
+        if !self.error_banner.is_empty() {
+            egui::Frame::new()
+                .fill(BG_WORKSPACE)
+                .inner_margin(Margin::symmetric(18, 8))
+                .show(ui, |ui| {
+                    self.render_error_banner(ui);
+                });
+        }
+
+        match self.files_tab {
+            FilesSubTab::SharedFromPeer => self.render_shared_from_peer(ui, ctx),
+            FilesSubTab::FolderSync => self.render_folder_sync(ui),
+            FilesSubTab::Downloads => self.render_downloads(ui, ctx),
+        }
+    }
+
+    fn render_shared_from_peer(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        if self.peer.is_none() {
+            egui::Frame::new()
+                .fill(BG_WORKSPACE)
+                .inner_margin(Margin::same(18))
+                .show(ui, |ui| {
+                    card_frame().show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(
+                            RichText::new("Pair your phone under Devices to browse folders you grant on Android.")
+                                .size(13.5)
+                                .color(TEXT_MUTED),
+                        );
+                    });
+                });
+            return;
+        }
+
+        let peer_name = self.peer_label().to_string();
+        let avail_h = ui.available_height();
+        let avail_w = ui.available_width();
+        let left_w = 240.0_f32.min((avail_w * 0.38).max(180.0));
+        let right_w = (avail_w - left_w).max(200.0);
+
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+
+            // Left column (~240px, #F8FAFC)
+            ui.allocate_ui_with_layout(
+                egui::vec2(left_w, avail_h),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    egui::Frame::new()
+                        .fill(BG_WORKSPACE)
+                        .inner_margin(Margin::same(14))
+                        .show(ui, |ui| {
+                            ui.set_min_height(avail_h - 28.0);
+                            ui.horizontal(|ui| {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(format!("Folders on {peer_name}"))
+                                            .size(13.0)
+                                            .color(TEXT_PRIMARY)
+                                            .strong(),
+                                    )
+                                    .truncate(),
+                                );
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if secondary_button(ui, "Refresh").clicked()
+                                            && let Some(peer) = self.peer.clone()
+                                        {
+                                            self.phone_browse_loading = true;
+                                            self.phone_browse_error.clear();
+                                            net::spawn_list_roots(
+                                                &self.runtime,
+                                                peer,
+                                                self.effective_hint_ip(),
+                                                self.events(ctx),
+                                            );
+                                        }
+                                    },
+                                );
+                            });
+                            ui.add_space(10.0);
+
+                            egui::ScrollArea::vertical()
+                                .id_salt("phone_roots_scroll")
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    if self.phone_roots.is_empty() {
+                                        ui.label(
+                                            RichText::new("No granted folders visible yet. On Android, open Files & Sync → Phone files and tap Grant folder access, then click Refresh.")
+                                                .size(12.0)
+                                                .color(TEXT_MUTED),
+                                        );
+                                        return;
+                                    }
+                                    for root in self.phone_roots.clone() {
+                                        let selected = self
+                                            .phone_current_root
+                                            .as_ref()
+                                            .is_some_and(|r| r.id == root.id);
+                                        let (fill, stroke, color) = if selected {
+                                            (
+                                                BLUE_SOFT_BG,
+                                                Stroke::new(1.0_f32, BLUE_SOFT_BORDER),
+                                                BLUE_ACCENT,
+                                            )
+                                        } else {
+                                            (BG_SURFACE, Stroke::new(1.0_f32, BORDER_SUBTLE), TEXT_PRIMARY)
+                                        };
+                                        let text = if selected {
+                                            RichText::new(&root.name)
+                                                .size(13.0)
+                                                .color(color)
+                                                .strong()
+                                        } else {
+                                            RichText::new(&root.name).size(13.0).color(color)
+                                        };
+                                        let btn = egui::Button::new(text)
+                                            .min_size(egui::vec2(ui.available_width(), 34.0))
+                                            .fill(fill)
+                                            .stroke(stroke)
+                                            .corner_radius(CornerRadius::same(8));
+                                        if ui.add(btn).clicked()
                                             && let Some(peer) = self.peer.clone()
                                         {
                                             self.phone_current_root = Some(root.clone());
                                             self.phone_breadcrumbs.clear();
                                             self.phone_browse_loading = true;
+                                            self.phone_browse_error.clear();
                                             net::spawn_list_folder(
                                                 &self.runtime,
                                                 peer,
@@ -1525,468 +2167,1160 @@ impl NexRelayApp {
                                                 self.events(ctx),
                                             );
                                         }
-                                    },
-                                );
-                            });
+                                        ui.add_space(4.0);
+                                    }
+                                });
                         });
-                    ui.add_space(4.0);
-                }
-            });
-        }
+                    let r = ui.min_rect();
+                    ui.painter().vline(
+                        r.right(),
+                        r.y_range(),
+                        Stroke::new(1.0_f32, BORDER_SUBTLE),
+                    );
+                },
+            );
+
+            // Right column (#FFFFFF)
+            ui.allocate_ui_with_layout(
+                egui::vec2(right_w, avail_h),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    egui::Frame::new()
+                        .fill(BG_SURFACE)
+                        .inner_margin(Margin::same(16))
+                        .show(ui, |ui| {
+                            ui.set_min_size(egui::vec2(right_w - 32.0, avail_h - 32.0));
+
+                            if !self.phone_browse_error.is_empty() {
+                                egui::Frame::new()
+                                    .fill(RED_BG)
+                                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(254, 202, 202)))
+                                    .corner_radius(CornerRadius::same(8))
+                                    .inner_margin(Margin::symmetric(10, 7))
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.label(
+                                            RichText::new(&self.phone_browse_error)
+                                                .size(12.5)
+                                                .color(RED_TEXT),
+                                        );
+                                    });
+                                ui.add_space(8.0);
+                            }
+
+                            if let Some(root) = self.phone_current_root.clone() {
+                                // Breadcrumbs bar
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    if secondary_button(ui, &root.name).clicked()
+                                        && let Some(peer) = self.peer.clone()
+                                    {
+                                        self.phone_breadcrumbs.clear();
+                                        self.phone_browse_loading = true;
+                                        net::spawn_list_folder(
+                                            &self.runtime,
+                                            peer,
+                                            self.effective_hint_ip(),
+                                            root.id.clone(),
+                                            None,
+                                            self.events(ctx),
+                                        );
+                                    }
+                                    for (idx, (fid, fname)) in
+                                        self.phone_breadcrumbs.clone().into_iter().enumerate()
+                                    {
+                                        ui.label(RichText::new(">").color(TEXT_MUTED));
+                                        if secondary_button(ui, &fname).clicked()
+                                            && let Some(peer) = self.peer.clone()
+                                        {
+                                            self.phone_breadcrumbs.truncate(idx + 1);
+                                            self.phone_browse_loading = true;
+                                            net::spawn_list_folder(
+                                                &self.runtime,
+                                                peer,
+                                                self.effective_hint_ip(),
+                                                root.id.clone(),
+                                                Some(fid),
+                                                self.events(ctx),
+                                            );
+                                        }
+                                    }
+                                    if self.phone_browse_loading {
+                                        ui.spinner();
+                                        ui.label(
+                                            RichText::new("Contacting phone…")
+                                                .size(12.0)
+                                                .color(TEXT_MUTED),
+                                        );
+                                    }
+                                });
+
+                                ui.add_space(10.0);
+                                ui.separator();
+                                ui.add_space(6.0);
+
+                                if let Some(listing) = self.phone_listing.clone() {
+                                    egui::ScrollArea::vertical()
+                                        .id_salt("phone_listing_scroll")
+                                        .auto_shrink([false, false])
+                                        .show(ui, |ui| {
+                                            if listing.entries.is_empty() {
+                                                ui.label(
+                                                    RichText::new("This folder is empty.")
+                                                        .size(13.0)
+                                                        .color(TEXT_MUTED),
+                                                );
+                                                return;
+                                            }
+                                            for entry in listing.entries {
+                                                egui::Frame::new()
+                                                    .fill(BG_WORKSPACE)
+                                                    .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                                                    .corner_radius(CornerRadius::same(8))
+                                                    .inner_margin(Margin::symmetric(12, 8))
+                                                    .show(ui, |ui| {
+                                                        ui.set_width(ui.available_width());
+                                                        ui.horizontal(|ui| {
+                                                            if entry.is_dir {
+                                                                pill_badge(
+                                                                    ui,
+                                                                    "Folder",
+                                                                    BLUE_SOFT_BG,
+                                                                    BLUE_SOFT_BORDER,
+                                                                    BLUE_DARK,
+                                                                    None,
+                                                                );
+                                                            } else {
+                                                                pill_badge(
+                                                                    ui,
+                                                                    "File",
+                                                                    BG_PILL,
+                                                                    BORDER_SUBTLE,
+                                                                    TEXT_MUTED,
+                                                                    None,
+                                                                );
+                                                            }
+                                                            ui.label(
+                                                                RichText::new(&entry.name)
+                                                                    .size(13.0)
+                                                                    .color(TEXT_PRIMARY)
+                                                                    .strong(),
+                                                            );
+                                                            if !entry.is_dir {
+                                                                ui.label(
+                                                                    RichText::new(format_bytes(
+                                                                        entry.size,
+                                                                    ))
+                                                                    .size(12.0)
+                                                                    .color(TEXT_MUTED),
+                                                                );
+                                                            }
+                                                            ui.with_layout(
+                                                                egui::Layout::right_to_left(
+                                                                    egui::Align::Center,
+                                                                ),
+                                                                |ui| {
+                                                                    if entry.is_dir {
+                                                                        if secondary_button(
+                                                                            ui, "Open",
+                                                                        )
+                                                                        .clicked()
+                                                                            && let Some(peer) =
+                                                                                self.peer.clone()
+                                                                        {
+                                                                            self.phone_breadcrumbs
+                                                                                .push((
+                                                                                    entry
+                                                                                        .id
+                                                                                        .clone(),
+                                                                                    entry
+                                                                                        .name
+                                                                                        .clone(),
+                                                                                ));
+                                                                            self.phone_browse_loading =
+                                                                                true;
+                                                                            net::spawn_list_folder(
+                                                                                &self.runtime,
+                                                                                peer,
+                                                                                self.effective_hint_ip(),
+                                                                                root.id.clone(),
+                                                                                Some(
+                                                                                    entry
+                                                                                        .id
+                                                                                        .clone(),
+                                                                                ),
+                                                                                self.events(ctx),
+                                                                            );
+                                                                        }
+                                                                    } else {
+                                                                        if secondary_button(
+                                                                            ui,
+                                                                            "Save to folder…",
+                                                                        )
+                                                                        .clicked()
+                                                                            && let Some(folder) =
+                                                                                rfd::FileDialog::new()
+                                                                                    .pick_folder()
+                                                                            && let Some(peer) =
+                                                                                self.peer.clone()
+                                                                        {
+                                                                            let (id, cancel) =
+                                                                                net::spawn_pull_file(
+                                                                                    &self.runtime,
+                                                                                    peer,
+                                                                                    self.effective_hint_ip(),
+                                                                                    root.id.clone(),
+                                                                                    entry
+                                                                                        .id
+                                                                                        .clone(),
+                                                                                    entry
+                                                                                        .name
+                                                                                        .clone(),
+                                                                                    Some(folder),
+                                                                                    self.root
+                                                                                        .clone(),
+                                                                                    self.events(
+                                                                                        ctx,
+                                                                                    ),
+                                                                                );
+                                                                            self.active_transfer =
+                                                                                Some(ActiveTransfer {
+                                                                                    id,
+                                                                                    label: format!(
+                                                                                        "Copying {}",
+                                                                                        entry.name
+                                                                                    ),
+                                                                                    transferred: 0,
+                                                                                    total: entry
+                                                                                        .size,
+                                                                                    cancel,
+                                                                                });
+                                                                        }
+                                                                        if soft_blue_button(
+                                                                            ui,
+                                                                            "Copy to PC",
+                                                                        )
+                                                                        .clicked()
+                                                                            && let Some(peer) =
+                                                                                self.peer.clone()
+                                                                        {
+                                                                            let (id, cancel) =
+                                                                                net::spawn_pull_file(
+                                                                                    &self.runtime,
+                                                                                    peer,
+                                                                                    self.effective_hint_ip(),
+                                                                                    root.id.clone(),
+                                                                                    entry
+                                                                                        .id
+                                                                                        .clone(),
+                                                                                    entry
+                                                                                        .name
+                                                                                        .clone(),
+                                                                                    None,
+                                                                                    self.root
+                                                                                        .clone(),
+                                                                                    self.events(
+                                                                                        ctx,
+                                                                                    ),
+                                                                                );
+                                                                            self.active_transfer =
+                                                                                Some(ActiveTransfer {
+                                                                                    id,
+                                                                                    label: format!(
+                                                                                        "Copying {}",
+                                                                                        entry.name
+                                                                                    ),
+                                                                                    transferred: 0,
+                                                                                    total: entry
+                                                                                        .size,
+                                                                                    cancel,
+                                                                                });
+                                                                        }
+                                                                    }
+                                                                },
+                                                            );
+                                                        });
+                                                    });
+                                                ui.add_space(6.0);
+                                            }
+                                        });
+                                }
+                            } else {
+                                ui.horizontal(|ui| {
+                                    if self.phone_browse_loading {
+                                        ui.spinner();
+                                        ui.label(
+                                            RichText::new("Loading granted folders…")
+                                                .size(13.0)
+                                                .color(TEXT_MUTED),
+                                        );
+                                    } else {
+                                        ui.label(
+                                            RichText::new("Select a folder on the left to browse files shared from your phone.")
+                                                .size(13.0)
+                                                .color(TEXT_MUTED),
+                                        );
+                                    }
+                                });
+                            }
+                        });
+                },
+            );
+        });
     }
 
     fn render_folder_sync(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Folder sync");
-        ui.add_space(6.0);
         egui::Frame::new()
-            .fill(Color32::from_rgba_unmultiplied(59, 130, 246, 22))
-            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(59, 130, 246)))
-            .corner_radius(6.0)
-            .inner_margin(8.0)
+            .fill(BG_WORKSPACE)
+            .inner_margin(Margin::same(18))
             .show(ui, |ui| {
-                ui.label(
-                    RichText::new("Automatic sync is coming")
-                        .color(Color32::from_rgb(147, 197, 253))
-                        .strong(),
-                );
-                ui.small("Choose your PC and phone folders, sync direction, and conflict rules now. Automatic background syncing will be enabled in an upcoming update.");
-            });
+                egui::ScrollArea::vertical()
+                    .id_salt("folder_sync_scroll")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        egui::Frame::new()
+                            .fill(BLUE_SOFT_BG)
+                            .stroke(Stroke::new(1.0_f32, BLUE_SOFT_BORDER))
+                            .corner_radius(CornerRadius::same(10))
+                            .inner_margin(Margin::same(12))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.label(
+                                    RichText::new("Automatic sync is coming")
+                                        .size(13.5)
+                                        .color(BLUE_DARK)
+                                        .strong(),
+                                );
+                                ui.add_space(2.0);
+                                ui.label(
+                                    RichText::new("Choose your PC and phone folders, sync direction, and conflict rules now. Automatic background syncing will be enabled in an upcoming update.")
+                                        .size(12.0)
+                                        .color(TEXT_PRIMARY),
+                                );
+                            });
 
-        ui.add_space(10.0);
-        egui::Frame::group(ui.style())
-            .inner_margin(10.0)
-            .show(ui, |ui| {
-                ui.label(RichText::new("Pair a PC folder with a phone folder").strong());
-                ui.horizontal(|ui| {
-                    ui.label("PC folder:");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.sync_pc_folder_input)
-                            .desired_width(260.0),
-                    );
-                    if ui.button("Choose…").clicked()
-                        && let Some(folder) = rfd::FileDialog::new().pick_folder()
-                    {
-                        self.sync_pc_folder_input = folder.to_string_lossy().into_owned();
-                    }
-                });
-                ui.horizontal(|ui| {
-                    ui.label("Phone folder:");
-                    if !self.phone_roots.is_empty() {
-                        let current = self
-                            .phone_roots
-                            .get(self.sync_phone_folder_idx)
-                            .map(|r| r.name.as_str())
-                            .unwrap_or("Select phone folder");
-                        egui::ComboBox::from_id_salt("sync_phone_root")
-                            .selected_text(current)
-                            .show_ui(ui, |ui| {
-                                for (idx, r) in self.phone_roots.iter().enumerate() {
-                                    ui.selectable_value(
-                                        &mut self.sync_phone_folder_idx,
-                                        idx,
-                                        &r.name,
+                        ui.add_space(12.0);
+                        card_frame().show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(
+                                RichText::new("Pair a PC folder with a phone folder")
+                                    .size(14.5)
+                                    .color(TEXT_PRIMARY)
+                                    .strong(),
+                            );
+                            ui.add_space(8.0);
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("PC folder:").size(12.5).color(TEXT_MUTED));
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.sync_pc_folder_input)
+                                        .hint_text("Choose a local PC folder…")
+                                        .desired_width(280.0),
+                                );
+                                if secondary_button(ui, "Choose…").clicked()
+                                    && let Some(folder) = rfd::FileDialog::new().pick_folder()
+                                {
+                                    self.sync_pc_folder_input =
+                                        folder.to_string_lossy().into_owned();
+                                }
+                            });
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new("Phone folder:").size(12.5).color(TEXT_MUTED),
+                                );
+                                if !self.phone_roots.is_empty() {
+                                    let current = self
+                                        .phone_roots
+                                        .get(self.sync_phone_folder_idx)
+                                        .map(|r| r.name.as_str())
+                                        .unwrap_or("Select phone folder");
+                                    egui::ComboBox::from_id_salt("sync_phone_root")
+                                        .selected_text(current)
+                                        .show_ui(ui, |ui| {
+                                            for (idx, r) in self.phone_roots.iter().enumerate() {
+                                                ui.selectable_value(
+                                                    &mut self.sync_phone_folder_idx,
+                                                    idx,
+                                                    &r.name,
+                                                );
+                                            }
+                                        });
+                                } else {
+                                    ui.add(
+                                        egui::TextEdit::singleline(
+                                            &mut self.sync_phone_manual_name,
+                                        )
+                                        .hint_text("e.g. Pictures/Screenshots")
+                                        .desired_width(220.0),
                                     );
                                 }
                             });
-                    } else {
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.sync_phone_manual_name)
-                                .hint_text("e.g. Pictures/Screenshots")
-                                .desired_width(220.0),
-                        );
-                    }
-                });
-                let dirs = ["PC -> Phone", "Phone -> PC", "Two-way"];
-                let policies = ["Keep newer", "Keep PC", "Keep phone", "Keep both"];
-                ui.horizontal_wrapped(|ui| {
-                    ui.label("Direction:");
-                    egui::ComboBox::from_id_salt("sync_dir")
-                        .selected_text(dirs[self.sync_direction_idx])
-                        .show_ui(ui, |ui| {
-                            for (i, d) in dirs.iter().enumerate() {
-                                ui.selectable_value(&mut self.sync_direction_idx, i, *d);
-                            }
-                        });
-                    ui.label("Conflicts:");
-                    egui::ComboBox::from_id_salt("sync_conflict")
-                        .selected_text(policies[self.sync_conflict_idx])
-                        .show_ui(ui, |ui| {
-                            for (i, p) in policies.iter().enumerate() {
-                                ui.selectable_value(&mut self.sync_conflict_idx, i, *p);
-                            }
-                        });
-                });
-                if ui.button("Save sync pair").clicked() {
-                    let pc_path = self.sync_pc_folder_input.trim().to_string();
-                    let (rid, rname) =
-                        if let Some(r) = self.phone_roots.get(self.sync_phone_folder_idx) {
-                            (r.id.clone(), r.name.clone())
-                        } else {
-                            let manual = self.sync_phone_manual_name.trim().to_string();
-                            (manual.clone(), manual)
-                        };
-                    if pc_path.is_empty() || rname.is_empty() {
-                        self.error_banner = "Choose both a PC folder and a phone folder.".into();
-                    } else if let Err(e) = storage::insert_sync_pair(
-                        &self.db,
-                        &pc_path,
-                        &rid,
-                        &rname,
-                        dirs[self.sync_direction_idx],
-                        policies[self.sync_conflict_idx],
-                    ) {
-                        self.error_banner = e.to_string();
-                    } else {
-                        self.sync_pairs = storage::list_sync_pairs(&self.db).unwrap_or_default();
-                        self.sync_pc_folder_input.clear();
-                        self.sync_phone_manual_name.clear();
-                    }
-                }
-            });
-
-        ui.add_space(8.0);
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            if self.sync_pairs.is_empty() {
-                ui.label("No folder sync pairs configured.");
-            }
-            for pair in self.sync_pairs.clone() {
-                let stats = self
-                    .sync_stats_cache
-                    .entry(pair.pc_folder.clone())
-                    .or_insert_with(|| {
-                        let mut files = 0usize;
-                        let mut bytes = 0u64;
-                        if Path::new(&pair.pc_folder).is_dir() {
-                            for entry in WalkDir::new(&pair.pc_folder)
-                                .max_depth(4)
-                                .into_iter()
-                                .filter_map(|e| e.ok())
-                            {
-                                if entry.file_type().is_file() {
-                                    files += 1;
-                                    bytes += entry.metadata().map(|m| m.len()).unwrap_or(0);
+                            ui.add_space(6.0);
+                            let dirs = ["PC -> Phone", "Phone -> PC", "Two-way"];
+                            let policies = ["Keep newer", "Keep PC", "Keep phone", "Keep both"];
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(RichText::new("Direction:").size(12.5).color(TEXT_MUTED));
+                                egui::ComboBox::from_id_salt("sync_dir")
+                                    .selected_text(dirs[self.sync_direction_idx])
+                                    .show_ui(ui, |ui| {
+                                        for (i, d) in dirs.iter().enumerate() {
+                                            ui.selectable_value(
+                                                &mut self.sync_direction_idx,
+                                                i,
+                                                *d,
+                                            );
+                                        }
+                                    });
+                                ui.label(RichText::new("Conflicts:").size(12.5).color(TEXT_MUTED));
+                                egui::ComboBox::from_id_salt("sync_conflict")
+                                    .selected_text(policies[self.sync_conflict_idx])
+                                    .show_ui(ui, |ui| {
+                                        for (i, p) in policies.iter().enumerate() {
+                                            ui.selectable_value(
+                                                &mut self.sync_conflict_idx,
+                                                i,
+                                                *p,
+                                            );
+                                        }
+                                    });
+                            });
+                            ui.add_space(10.0);
+                            if primary_button(ui, true, "Save sync pair").clicked() {
+                                let pc_path = self.sync_pc_folder_input.trim().to_string();
+                                let (rid, rname) = if let Some(r) =
+                                    self.phone_roots.get(self.sync_phone_folder_idx)
+                                {
+                                    (r.id.clone(), r.name.clone())
+                                } else {
+                                    let manual = self.sync_phone_manual_name.trim().to_string();
+                                    (manual.clone(), manual)
+                                };
+                                if pc_path.is_empty() || rname.is_empty() {
+                                    self.error_banner =
+                                        "Choose both a PC folder and a phone folder.".into();
+                                } else if let Err(e) = storage::insert_sync_pair(
+                                    &self.db,
+                                    &pc_path,
+                                    &rid,
+                                    &rname,
+                                    dirs[self.sync_direction_idx],
+                                    policies[self.sync_conflict_idx],
+                                ) {
+                                    self.error_banner = e.to_string();
+                                } else {
+                                    self.sync_pairs =
+                                        storage::list_sync_pairs(&self.db).unwrap_or_default();
+                                    self.sync_pc_folder_input.clear();
+                                    self.sync_phone_manual_name.clear();
                                 }
                             }
+                        });
+
+                        ui.add_space(12.0);
+                        if self.sync_pairs.is_empty() {
+                            card_frame().show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.label(
+                                    RichText::new("No folder sync pairs configured.")
+                                        .size(13.0)
+                                        .color(TEXT_MUTED),
+                                );
+                            });
+                            return;
                         }
-                        SyncFolderStats { files, bytes }
-                    })
-                    .clone();
-                egui::Frame::group(ui.style())
-                    .inner_margin(8.0)
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(format!(
-                                    "{}  [{}]  {}",
-                                    pair.pc_folder, pair.direction, pair.phone_folder_name
-                                ))
-                                .strong(),
-                            );
-                        });
-                        ui.small(format!(
-                            "PC folder scan: {} files ({}) · Status: {} · Conflict rule: {}",
-                            stats.files,
-                            format_bytes(stats.bytes),
-                            if pair.paused {
-                                "Paused"
-                            } else {
-                                "Automatic sync is coming"
-                            },
-                            pair.conflict_policy
-                        ));
-                        ui.horizontal(|ui| {
-                            if ui
-                                .button(if pair.paused {
-                                    "Resume"
-                                } else {
-                                    "Pause syncing"
+                        for pair in self.sync_pairs.clone() {
+                            let stats = self
+                                .sync_stats_cache
+                                .entry(pair.pc_folder.clone())
+                                .or_insert_with(|| {
+                                    let mut files = 0usize;
+                                    let mut bytes = 0u64;
+                                    if Path::new(&pair.pc_folder).is_dir() {
+                                        for entry in WalkDir::new(&pair.pc_folder)
+                                            .max_depth(4)
+                                            .into_iter()
+                                            .filter_map(|e| e.ok())
+                                        {
+                                            if entry.file_type().is_file() {
+                                                files += 1;
+                                                bytes +=
+                                                    entry.metadata().map(|m| m.len()).unwrap_or(0);
+                                            }
+                                        }
+                                    }
+                                    SyncFolderStats { files, bytes }
                                 })
-                                .clicked()
-                            {
-                                let _ =
-                                    storage::set_sync_pair_paused(&self.db, pair.id, !pair.paused);
-                                self.sync_pairs =
-                                    storage::list_sync_pairs(&self.db).unwrap_or_default();
-                            }
-                            if ui.button("Remove").clicked() {
-                                let _ = storage::delete_sync_pair(&self.db, pair.id);
-                                self.sync_pairs =
-                                    storage::list_sync_pairs(&self.db).unwrap_or_default();
-                            }
-                        });
+                                .clone();
+
+                            card_frame().show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{}  →  {}",
+                                            pair.pc_folder, pair.phone_folder_name
+                                        ))
+                                        .size(13.5)
+                                        .color(TEXT_PRIMARY)
+                                        .strong(),
+                                    );
+                                    pill_badge(
+                                        ui,
+                                        &pair.direction,
+                                        BLUE_SOFT_BG,
+                                        BLUE_SOFT_BORDER,
+                                        BLUE_DARK,
+                                        None,
+                                    );
+                                    if pair.paused {
+                                        pill_badge(
+                                            ui,
+                                            "Paused",
+                                            AMBER_BG,
+                                            Color32::from_rgb(253, 230, 138),
+                                            AMBER_TEXT,
+                                            None,
+                                        );
+                                    }
+                                });
+                                ui.add_space(4.0);
+                                ui.label(
+                                    RichText::new(format!(
+                                        "PC folder scan: {} files ({}) · Status: {} · Conflict rule: {}",
+                                        stats.files,
+                                        format_bytes(stats.bytes),
+                                        if pair.paused {
+                                            "Paused"
+                                        } else {
+                                            "Automatic sync is coming"
+                                        },
+                                        pair.conflict_policy
+                                    ))
+                                    .size(12.0)
+                                    .color(TEXT_MUTED),
+                                );
+                                ui.add_space(8.0);
+                                ui.horizontal(|ui| {
+                                    let toggle_label = if pair.paused {
+                                        "Resume"
+                                    } else {
+                                        "Pause syncing"
+                                    };
+                                    if secondary_button(ui, toggle_label).clicked() {
+                                        let _ = storage::set_sync_pair_paused(
+                                            &self.db,
+                                            pair.id,
+                                            !pair.paused,
+                                        );
+                                        self.sync_pairs =
+                                            storage::list_sync_pairs(&self.db).unwrap_or_default();
+                                    }
+                                    if secondary_button(ui, "Remove").clicked() {
+                                        let _ = storage::delete_sync_pair(&self.db, pair.id);
+                                        self.sync_pairs =
+                                            storage::list_sync_pairs(&self.db).unwrap_or_default();
+                                    }
+                                });
+                            });
+                            ui.add_space(8.0);
+                        }
                     });
-                ui.add_space(4.0);
-            }
-        });
+            });
     }
 
     fn render_downloads(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        ui.heading("Downloads");
-        ui.add_space(4.0);
-        ui.small("Send a download link to your phone or open links received from your phone in your browser.");
-
-        ui.add_space(8.0);
-        egui::Frame::group(ui.style())
-            .inner_margin(10.0)
+        egui::Frame::new()
+            .fill(BG_WORKSPACE)
+            .inner_margin(Margin::same(18))
             .show(ui, |ui| {
-                ui.label(RichText::new("Send a download link to your phone").strong());
-                ui.horizontal(|ui| {
-                    ui.label("URL:");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.dl_url_input)
-                            .hint_text("https://example.com/archive.zip")
-                            .desired_width(340.0),
-                    );
-                });
-                ui.horizontal(|ui| {
-                    ui.label("Filename:");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.dl_filename_input)
-                            .hint_text("Optional display filename")
-                            .desired_width(240.0),
-                    );
-                });
-                ui.add_space(4.0);
-                let can_send = !self.dl_url_input.trim().is_empty();
-                if ui
-                    .add_enabled(can_send, egui::Button::new("Send download link"))
-                    .clicked()
-                {
-                    let url = self.dl_url_input.trim().to_string();
-                    let filename = {
-                        let f = self.dl_filename_input.trim();
-                        (!f.is_empty()).then(|| f.to_string())
-                    };
-                    if self.send_share_item(
-                        ctx,
-                        Share::DownloadHandoff {
-                            url,
-                            filename,
-                            bytes_done: 0,
-                            total_bytes: None,
-                            resumable: false,
-                        },
-                    ) {
-                        self.dl_url_input.clear();
-                        self.dl_filename_input.clear();
-                    }
-                }
-            });
-
-        ui.add_space(8.0);
-        let peer_name = self.peer_label().to_string();
-        let handoffs = self.download_handoffs.clone();
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            if handoffs.is_empty() {
-                ui.label("No download links shared yet.");
-            }
-            for (idx, dl) in handoffs.iter().enumerate() {
-                egui::Frame::group(ui.style())
-                    .inner_margin(8.0)
+                egui::ScrollArea::vertical()
+                    .id_salt("downloads_scroll")
+                    .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        let title = dl.filename.as_deref().unwrap_or(&dl.url);
-                        ui.label(RichText::new(title).strong());
-                        ui.small(&dl.url);
-                        let dir_label = if dl.direction == "sent" {
-                            format!("To {peer_name}")
-                        } else {
-                            format!("From {peer_name}")
-                        };
-                        let total_str = dl
-                            .total_bytes
-                            .filter(|t| *t > 0)
-                            .map(|t| {
-                                if dl.bytes_done > 0 {
-                                    format!(
-                                        " · {} / {}",
-                                        format_bytes(dl.bytes_done.max(0) as u64),
-                                        format_bytes(t.max(0) as u64)
-                                    )
-                                } else {
-                                    format!(" · {}", format_bytes(t.max(0) as u64))
-                                }
-                            })
-                            .unwrap_or_default();
-                        ui.small(format!("{dir_label}{total_str} · {}", dl.created_at));
-                        ui.horizontal(|ui| {
-                            if ui.button("Open in browser").clicked()
-                                && let Err(e) = storage::open_validated_url(&dl.url)
-                            {
-                                self.error_banner = e.to_string();
-                            }
-                            let target = CopyFeedbackTarget::Download(idx);
-                            if ui.button("Copy URL").clicked() {
-                                self.copy_text_with_feedback(ctx, dl.url.clone(), target.clone());
-                            }
-                            if self.is_copied_recently(&target) {
-                                ui.small(
-                                    RichText::new("Copied").color(Color32::from_rgb(34, 197, 94)),
+                        card_frame().show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(
+                                RichText::new("Send a download link to your phone")
+                                    .size(14.5)
+                                    .color(TEXT_PRIMARY)
+                                    .strong(),
+                            );
+                            ui.add_space(2.0);
+                            ui.label(
+                                RichText::new("Send a download link to your phone or open links received from your phone in your browser.")
+                                    .size(12.0)
+                                    .color(TEXT_MUTED),
+                            );
+                            ui.add_space(10.0);
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("URL:").size(12.5).color(TEXT_MUTED));
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.dl_url_input)
+                                        .hint_text("https://example.com/archive.zip")
+                                        .desired_width(360.0),
                                 );
+                            });
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("Filename:").size(12.5).color(TEXT_MUTED));
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.dl_filename_input)
+                                        .hint_text("Optional display filename")
+                                        .desired_width(260.0),
+                                );
+                            });
+                            ui.add_space(10.0);
+                            let can_send = !self.dl_url_input.trim().is_empty();
+                            if primary_button(ui, can_send, "Send download link").clicked() {
+                                let url = self.dl_url_input.trim().to_string();
+                                let filename = {
+                                    let f = self.dl_filename_input.trim();
+                                    (!f.is_empty()).then(|| f.to_string())
+                                };
+                                if self.send_share_item(
+                                    ctx,
+                                    Share::DownloadHandoff {
+                                        url,
+                                        filename,
+                                        bytes_done: 0,
+                                        total_bytes: None,
+                                        resumable: false,
+                                    },
+                                ) {
+                                    self.dl_url_input.clear();
+                                    self.dl_filename_input.clear();
+                                }
                             }
                         });
+
+                        ui.add_space(12.0);
+                        let peer_name = self.peer_label().to_string();
+                        let handoffs = self.download_handoffs.clone();
+                        if handoffs.is_empty() {
+                            card_frame().show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.label(
+                                    RichText::new("No download links shared yet.")
+                                        .size(13.0)
+                                        .color(TEXT_MUTED),
+                                );
+                            });
+                            return;
+                        }
+                        for (idx, dl) in handoffs.iter().enumerate() {
+                            card_frame().show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                let title = dl.filename.as_deref().unwrap_or(&dl.url);
+                                ui.label(
+                                    RichText::new(title)
+                                        .size(13.5)
+                                        .color(TEXT_PRIMARY)
+                                        .strong(),
+                                );
+                                ui.label(RichText::new(&dl.url).size(12.0).color(BLUE_DARK));
+                                let dir_label = if dl.direction == "sent" {
+                                    format!("To {peer_name}")
+                                } else {
+                                    format!("From {peer_name}")
+                                };
+                                let total_str = dl
+                                    .total_bytes
+                                    .filter(|t| *t > 0)
+                                    .map(|t| {
+                                        if dl.bytes_done > 0 {
+                                            format!(
+                                                " · {} / {}",
+                                                format_bytes(dl.bytes_done.max(0) as u64),
+                                                format_bytes(t.max(0) as u64)
+                                            )
+                                        } else {
+                                            format!(" · {}", format_bytes(t.max(0) as u64))
+                                        }
+                                    })
+                                    .unwrap_or_default();
+                                ui.add_space(2.0);
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{dir_label}{total_str} · {}",
+                                        dl.created_at
+                                    ))
+                                    .size(11.5)
+                                    .color(TEXT_MUTED),
+                                );
+                                ui.add_space(8.0);
+                                ui.horizontal(|ui| {
+                                    if soft_blue_button(ui, "Open in browser").clicked()
+                                        && let Err(e) = storage::open_validated_url(&dl.url)
+                                    {
+                                        self.error_banner = e.to_string();
+                                    }
+                                    let target = CopyFeedbackTarget::Download(idx);
+                                    if secondary_button(ui, "Copy URL").clicked() {
+                                        self.copy_text_with_feedback(
+                                            ctx,
+                                            dl.url.clone(),
+                                            target.clone(),
+                                        );
+                                    }
+                                    if self.is_copied_recently(&target) {
+                                        ui.label(
+                                            RichText::new("Copied")
+                                                .size(12.0)
+                                                .color(EMERALD_TEXT)
+                                                .strong(),
+                                        );
+                                    }
+                                });
+                            });
+                            ui.add_space(8.0);
+                        }
                     });
-                ui.add_space(4.0);
-            }
-        });
+            });
     }
 
     fn render_devices(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        ui.heading("Devices and connectivity");
-        ui.add_space(6.0);
-
-        let (state_label, dot_color) = self.device_state_label();
-        if let Some(peer) = self.peer.clone() {
-            egui::Frame::group(ui.style())
-                .inner_margin(12.0)
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        let (rect, _) =
-                            ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
-                        ui.painter().circle_filled(rect.center(), 5.5, dot_color);
-                        ui.label(RichText::new(&peer.name).size(18.0).strong());
-                        ui.label(format!("· {state_label}"));
-                    });
-                    ui.add_space(6.0);
-                    ui.horizontal_wrapped(|ui| {
-                        if ui.button("Check connection").clicked() {
-                            self.trigger_probe(ctx);
+        header_bar_frame().show(ui, |ui| {
+            ui.set_min_height(36.0);
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Devices")
+                        .size(17.0)
+                        .color(TEXT_PRIMARY)
+                        .strong(),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if self.peer.is_none() {
+                        let label = if self.adding_device {
+                            "Close Add device"
+                        } else {
+                            "+ Add device"
+                        };
+                        if primary_button(ui, true, label).clicked() {
+                            self.adding_device = !self.adding_device;
+                            if !self.adding_device {
+                                self.stop_pairing();
+                            } else {
+                                self.local_ifaces = net::local_interfaces();
+                            }
                         }
-                        if self.listener_worker.is_none() && ui.button("Restart listener").clicked()
-                        {
-                            self.error_banner.clear();
-                            self.ensure_listener(ctx);
-                        }
-                        if ui.button("Forget device").clicked() {
-                            let _ = storage::delete_credential("phone");
-                            let _ = storage::delete_credential("peer_hint_ip");
-                            self.stop_listener();
-                            self.peer = None;
-                            self.peer_fingerprint.clear();
-                            self.peer_hint_ip = None;
-                            self.phone_roots.clear();
-                            self.phone_listing = None;
-                        }
-                    });
+                    }
                 });
+            });
+        });
+        draw_bottom_border(ui);
 
-            ui.add_space(8.0);
-            egui::Frame::group(ui.style())
-                .inner_margin(10.0)
-                .show(ui, |ui| {
-                    egui::CollapsingHeader::new(RichText::new("Connection details").strong())
-                        .default_open(false)
-                        .show(ui, |ui| {
-                            if let Some(ip) = self.reachable_ip.or(self.peer_hint_ip) {
-                                ui.small(format!("Peer IP address: {ip}:46272"));
-                            } else {
-                                ui.small("Peer IP address: Discovering automatically");
-                            }
-                            let rtt_str = self
-                                .reachable_rtt_ms
-                                .map(|ms| format!("{ms} ms"))
-                                .unwrap_or_else(|| "Not measured yet".to_string());
-                            ui.small(format!("Latency (RTT): {rtt_str}"));
-                            ui.small(format!(
-                                "Certificate fingerprint: {}",
-                                self.peer_fingerprint
-                            ));
-                            if !self.probe_error.is_empty() {
-                                ui.small(format!("Last probe: {}", self.probe_error));
-                            }
+        egui::Frame::new()
+            .fill(BG_WORKSPACE)
+            .inner_margin(Margin::same(18))
+            .show(ui, |ui| {
+                if !self.error_banner.is_empty() {
+                    self.render_error_banner(ui);
+                    ui.add_space(10.0);
+                }
 
-                            ui.add_space(6.0);
-                            ui.horizontal_wrapped(|ui| {
-                                ui.small(RichText::new("This PC's IPv4 addresses:").strong());
-                                if ui.small_button("Refresh IPs").clicked() {
-                                    self.local_ifaces = net::local_interfaces();
-                                }
-                            });
-                            if self.local_ifaces.is_empty() {
-                                ui.small("No active IPv4 interfaces detected.");
-                            } else {
-                                for iface in &self.local_ifaces {
-                                    let kind = if iface.likely_hotspot {
-                                        "Hotspot"
-                                    } else {
-                                        "LAN/Wi-Fi"
-                                    };
-                                    ui.small(format!("{} ({kind}): {}", iface.name, iface.ip));
-                                }
-                            }
-
-                            ui.add_space(8.0);
-                            ui.label(RichText::new("Hotspot / LAN IPv4 fallback").strong());
-                            ui.small("Optional: if your hotspot blocks mDNS multicast, enter the phone's IPv4 address (for example 192.168.43.1).");
-                            ui.horizontal(|ui| {
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut self.manual_ip_input)
-                                        .hint_text("Auto (mDNS + last seen)")
-                                        .desired_width(180.0),
-                                );
-                                if ui.button("Save & probe").clicked() {
-                                    let trimmed = self.manual_ip_input.trim().to_string();
-                                    if trimmed.is_empty() || trimmed.parse::<Ipv4Addr>().is_ok() {
-                                        let _ = storage::set_setting(
-                                            &self.db,
-                                            "manual_peer_ip",
-                                            &trimmed,
-                                        );
+                egui::ScrollArea::vertical()
+                    .id_salt("devices_scroll")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        let badge = self.status_badge();
+                        if let Some(peer) = self.peer.clone() {
+                            card_frame().show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(
+                                        RichText::new(&peer.name)
+                                            .size(16.0)
+                                            .color(TEXT_PRIMARY)
+                                            .strong(),
+                                    );
+                                    pill_badge(
+                                        ui,
+                                        &badge.text,
+                                        badge.bg,
+                                        badge.border,
+                                        badge.text_color,
+                                        Some(badge.dot),
+                                    );
+                                });
+                                ui.add_space(10.0);
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 8.0;
+                                    if soft_blue_button(ui, "Check connection").clicked() {
                                         self.trigger_probe(ctx);
+                                    }
+                                    if self.listener_worker.is_none()
+                                        && secondary_button(ui, "Restart listener").clicked()
+                                    {
+                                        self.error_banner.clear();
+                                        self.ensure_listener(ctx);
+                                    }
+                                    if secondary_button(ui, "Forget device").clicked() {
+                                        let _ = storage::delete_credential("phone");
+                                        let _ = storage::delete_credential("peer_hint_ip");
+                                        self.stop_listener();
+                                        self.peer = None;
+                                        self.peer_fingerprint.clear();
+                                        self.peer_hint_ip = None;
+                                        self.phone_roots.clear();
+                                        self.phone_listing = None;
+                                    }
+                                });
+
+                                ui.add_space(10.0);
+                                egui::CollapsingHeader::new(
+                                    RichText::new("Connection details")
+                                        .size(13.0)
+                                        .color(TEXT_PRIMARY)
+                                        .strong(),
+                                )
+                                .default_open(false)
+                                .show(ui, |ui| {
+                                    ui.add_space(4.0);
+                                    if let Some(ip) = self.reachable_ip.or(self.peer_hint_ip) {
+                                        ui.label(
+                                            RichText::new(format!("Peer IP address: {ip}:46272"))
+                                                .size(12.0)
+                                                .color(TEXT_MUTED),
+                                        );
                                     } else {
-                                        self.error_banner = "Enter a valid IPv4 address.".into();
+                                        ui.label(
+                                            RichText::new(
+                                                "Peer IP address: Discovering automatically",
+                                            )
+                                            .size(12.0)
+                                            .color(TEXT_MUTED),
+                                        );
+                                    }
+                                    let rtt_str = self
+                                        .reachable_rtt_ms
+                                        .map(|ms| format!("{ms} ms"))
+                                        .unwrap_or_else(|| "Not measured yet".to_string());
+                                    ui.label(
+                                        RichText::new(format!("Latency (RTT): {rtt_str}"))
+                                            .size(12.0)
+                                            .color(TEXT_MUTED),
+                                    );
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "Certificate fingerprint: {}",
+                                            self.peer_fingerprint
+                                        ))
+                                        .size(12.0)
+                                        .color(TEXT_MUTED),
+                                    );
+                                    if !self.probe_error.is_empty() {
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "Last probe: {}",
+                                                self.probe_error
+                                            ))
+                                            .size(12.0)
+                                            .color(AMBER_TEXT),
+                                        );
+                                    }
+
+                                    ui.add_space(8.0);
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.label(
+                                            RichText::new("This PC's IPv4 addresses:")
+                                                .size(12.5)
+                                                .color(TEXT_PRIMARY)
+                                                .strong(),
+                                        );
+                                        if secondary_button(ui, "Refresh IPs").clicked() {
+                                            self.local_ifaces = net::local_interfaces();
+                                        }
+                                    });
+                                    if self.local_ifaces.is_empty() {
+                                        ui.label(
+                                            RichText::new("No active IPv4 interfaces detected.")
+                                                .size(12.0)
+                                                .color(TEXT_MUTED),
+                                        );
+                                    } else {
+                                        for iface in &self.local_ifaces {
+                                            let kind = if iface.likely_hotspot {
+                                                "Hotspot"
+                                            } else {
+                                                "LAN/Wi-Fi"
+                                            };
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "{} ({kind}): {}",
+                                                    iface.name, iface.ip
+                                                ))
+                                                .size(12.0)
+                                                .color(TEXT_MUTED),
+                                            );
+                                        }
+                                    }
+
+                                    ui.add_space(8.0);
+                                    ui.label(
+                                        RichText::new("Hotspot / LAN IPv4 fallback")
+                                            .size(12.5)
+                                            .color(TEXT_PRIMARY)
+                                            .strong(),
+                                    );
+                                    ui.label(
+                                        RichText::new("Optional: if your hotspot blocks mDNS multicast, enter the phone's IPv4 address (for example 192.168.43.1).")
+                                            .size(11.5)
+                                            .color(TEXT_MUTED),
+                                    );
+                                    ui.add_space(4.0);
+                                    ui.horizontal(|ui| {
+                                        ui.add(
+                                            egui::TextEdit::singleline(&mut self.manual_ip_input)
+                                                .hint_text("Auto (mDNS + last seen)")
+                                                .desired_width(190.0),
+                                        );
+                                        if primary_button(ui, true, "Save & probe").clicked() {
+                                            let trimmed = self.manual_ip_input.trim().to_string();
+                                            if trimmed.is_empty()
+                                                || trimmed.parse::<Ipv4Addr>().is_ok()
+                                            {
+                                                let _ = storage::set_setting(
+                                                    &self.db,
+                                                    "manual_peer_ip",
+                                                    &trimmed,
+                                                );
+                                                self.trigger_probe(ctx);
+                                            } else {
+                                                self.error_banner =
+                                                    "Enter a valid IPv4 address.".into();
+                                            }
+                                        }
+                                    });
+                                });
+                            });
+                        } else {
+                            card_frame().show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.horizontal(|ui| {
+                                    ui.vertical(|ui| {
+                                        ui.label(
+                                            RichText::new("No device paired yet")
+                                                .size(15.0)
+                                                .color(TEXT_PRIMARY)
+                                                .strong(),
+                                        );
+                                        ui.label(
+                                            RichText::new("Pair your Android phone once via QR code to transfer files, notes, and clipboard locally.")
+                                                .size(12.5)
+                                                .color(TEXT_MUTED),
+                                        );
+                                    });
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if !self.adding_device
+                                                && primary_button(ui, true, "+ Add device")
+                                                    .clicked()
+                                            {
+                                                self.adding_device = true;
+                                                self.local_ifaces = net::local_interfaces();
+                                            }
+                                        },
+                                    );
+                                });
+                            });
+
+                            if self.adding_device {
+                                ui.add_space(10.0);
+                                self.render_pairing_panel(ui, ctx);
+                            }
+                        }
+
+                        ui.add_space(12.0);
+
+                        // Clipboard preference card
+                        card_frame().show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(
+                                RichText::new("Clipboard preference")
+                                    .size(14.5)
+                                    .color(TEXT_PRIMARY)
+                                    .strong(),
+                            );
+                            ui.add_space(8.0);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing.x = 10.0;
+                                if soft_blue_button(ui, "Send clipboard").clicked() {
+                                    self.send_clipboard_now(ctx);
+                                }
+                                let prev = self.shared_clipboard;
+                                ui.checkbox(
+                                    &mut self.shared_clipboard,
+                                    "Auto-sync copied text on LAN",
+                                );
+                                if self.shared_clipboard != prev {
+                                    let _ = storage::set_setting(
+                                        &self.db,
+                                        "shared_clipboard",
+                                        if self.shared_clipboard {
+                                            "true"
+                                        } else {
+                                            "false"
+                                        },
+                                    );
+                                    if self.shared_clipboard {
+                                        self.last_clipboard_seen = arboard::Clipboard::new()
+                                            .ok()
+                                            .and_then(|mut c| c.get_text().ok());
                                     }
                                 }
                             });
-                        });
-                });
-        } else {
-            if ui
-                .button(if self.adding_device {
-                    "Close Add device"
-                } else {
-                    "Add device (Pair once)"
-                })
-                .clicked()
-            {
-                self.adding_device = !self.adding_device;
-                if !self.adding_device {
-                    self.stop_pairing();
-                } else {
-                    self.local_ifaces = net::local_interfaces();
-                }
-            }
-            if self.adding_device {
-                ui.add_space(8.0);
-                self.render_pairing_panel(ui, ctx);
-            }
-        }
+                            ui.add_space(4.0);
+                            ui.label(
+                                RichText::new("Shared clipboard is opt-in and off by default. On Android 10+, background clipboard reads are restricted by the OS, so use the explicit Send clipboard button on the phone when needed.")
+                                    .size(11.5)
+                                    .color(TEXT_MUTED),
+                            );
 
-        ui.add_space(10.0);
-        egui::Frame::group(ui.style())
-            .inner_margin(12.0)
-            .show(ui, |ui| {
-                ui.label(RichText::new("Remote connectivity (different networks)").strong());
-                ui.label(
-                    RichText::new("Remote · Not configured (local-only offline mode)")
-                        .color(Color32::from_rgb(148, 163, 184)),
-                );
-                ui.small("Local transfers stay 100% offline over hotspot or local Wi-Fi without cloud servers, accounts, or DNS. Remote connectivity across separate networks is a separate planned mode.");
+                            ui.add_space(10.0);
+                            egui::CollapsingHeader::new(
+                                RichText::new(format!(
+                                    "Clipboard history ({})",
+                                    self.clipboard_entries.len()
+                                ))
+                                .size(13.0)
+                                .color(TEXT_PRIMARY)
+                                .strong(),
+                            )
+                            .default_open(false)
+                            .show(ui, |ui| {
+                                ui.add_space(4.0);
+                                if self.clipboard_entries.is_empty() {
+                                    ui.label(
+                                        RichText::new("No clipboard items sent or received yet.")
+                                            .size(12.0)
+                                            .color(TEXT_MUTED),
+                                    );
+                                    return;
+                                }
+                                egui::ScrollArea::vertical()
+                                    .id_salt("clipboard_history_scroll")
+                                    .max_height(240.0)
+                                    .show(ui, |ui| {
+                                        for (idx, entry) in
+                                            self.clipboard_entries.clone().into_iter().enumerate()
+                                        {
+                                            let dir_label = if entry.direction == "sent" {
+                                                format!("To {}", entry.peer_name)
+                                            } else {
+                                                format!("From {}", entry.peer_name)
+                                            };
+                                            egui::Frame::new()
+                                                .fill(BG_WORKSPACE)
+                                                .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                                                .corner_radius(CornerRadius::same(8))
+                                                .inner_margin(Margin::same(10))
+                                                .show(ui, |ui| {
+                                                    ui.set_width(ui.available_width());
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new(&entry.text)
+                                                                .size(12.5)
+                                                                .color(TEXT_PRIMARY),
+                                                        )
+                                                        .wrap(),
+                                                    );
+                                                    ui.add_space(2.0);
+                                                    ui.label(
+                                                        RichText::new(format!(
+                                                            "{dir_label} · {}",
+                                                            entry.created_at
+                                                        ))
+                                                        .size(11.5)
+                                                        .color(TEXT_MUTED),
+                                                    );
+                                                    ui.add_space(6.0);
+                                                    ui.horizontal(|ui| {
+                                                        let target =
+                                                            CopyFeedbackTarget::Clipboard(idx);
+                                                        if secondary_button(ui, "Copy").clicked() {
+                                                            self.copy_text_with_feedback(
+                                                                ctx,
+                                                                entry.text.clone(),
+                                                                target.clone(),
+                                                            );
+                                                        }
+                                                        if self.is_copied_recently(&target) {
+                                                            ui.label(
+                                                                RichText::new("Copied")
+                                                                    .size(12.0)
+                                                                    .color(EMERALD_TEXT)
+                                                                    .strong(),
+                                                            );
+                                                        }
+                                                        if soft_blue_button(ui, "Send again")
+                                                            .clicked()
+                                                        {
+                                                            let text = entry.text.clone();
+                                                            self.send_share_item(
+                                                                ctx,
+                                                                Share::Clipboard { text },
+                                                            );
+                                                        }
+                                                    });
+                                                });
+                                            ui.add_space(6.0);
+                                        }
+                                    });
+                            });
+                        });
+
+                        ui.add_space(12.0);
+
+                        // Remote connectivity card
+                        card_frame().show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(
+                                    RichText::new("Remote connectivity (different networks)")
+                                        .size(14.5)
+                                        .color(TEXT_PRIMARY)
+                                        .strong(),
+                                );
+                                pill_badge(
+                                    ui,
+                                    "Remote · Not configured (local-only offline mode)",
+                                    BG_PILL,
+                                    BORDER_SUBTLE,
+                                    TEXT_MUTED,
+                                    None,
+                                );
+                            });
+                            ui.add_space(4.0);
+                            ui.label(
+                                RichText::new("Local transfers stay 100% offline over hotspot or local Wi-Fi without cloud servers, accounts, or DNS. Remote connectivity across separate networks is a separate planned mode.")
+                                    .size(12.0)
+                                    .color(TEXT_MUTED),
+                            );
+                        });
+                    });
             });
     }
 
     fn render_pairing_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        egui::Frame::group(ui.style())
-            .inner_margin(12.0)
+        egui::Frame::new()
+            .fill(BG_SURFACE)
+            .stroke(Stroke::new(1.0_f32, BLUE_SOFT_BORDER))
+            .corner_radius(CornerRadius::same(10))
+            .inner_margin(Margin::same(16))
             .show(ui, |ui| {
+                ui.set_width(ui.available_width());
                 if let Some((name, _)) = &self.approval {
                     ui.label(
                         RichText::new(format!("Allow {name} to pair with this PC?"))
-                            .size(16.0)
+                            .size(15.5)
+                            .color(TEXT_PRIMARY)
                             .strong(),
                     );
+                    ui.add_space(8.0);
                     ui.horizontal(|ui| {
-                        let approve = ui.button("Approve").clicked();
-                        let decline = ui.button("Decline").clicked();
+                        let approve = primary_button(ui, true, "Approve").clicked();
+                        let decline = secondary_button(ui, "Decline").clicked();
                         if (approve || decline)
                             && let Some((_, tx)) = self.approval.take()
                         {
@@ -1994,7 +3328,13 @@ impl NexRelayApp {
                         }
                     });
                 } else if let Some(tex) = &self.qr {
-                    ui.label(RichText::new("Scan with Add device on Android").strong());
+                    ui.label(
+                        RichText::new("Scan with Add device on Android")
+                            .size(14.5)
+                            .color(TEXT_PRIMARY)
+                            .strong(),
+                    );
+                    ui.add_space(8.0);
                     let modules = tex.size()[0] as f32;
                     let scale = ctx.pixels_per_point();
                     let side = (ui.available_width().min(320.0) * scale / modules)
@@ -2003,35 +3343,54 @@ impl NexRelayApp {
                         * modules
                         / scale;
                     ui.image((tex.id(), egui::Vec2::splat(side)));
-                    if ui.button("Cancel QR").clicked() {
+                    ui.add_space(8.0);
+                    if secondary_button(ui, "Cancel QR").clicked() {
                         self.stop_pairing();
                     }
                 } else {
-                    ui.label("Select or enter this PC's hotspot or local Wi-Fi IPv4 address:");
+                    ui.label(
+                        RichText::new("Pair a new Android device")
+                            .size(14.5)
+                            .color(TEXT_PRIMARY)
+                            .strong(),
+                    );
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(
+                            "Select or enter this PC's hotspot or local Wi-Fi IPv4 address:",
+                        )
+                        .size(12.5)
+                        .color(TEXT_MUTED),
+                    );
+                    ui.add_space(8.0);
                     ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
                         for iface in &self.local_ifaces {
                             let tag = if iface.likely_hotspot {
                                 "Hotspot"
                             } else {
                                 "LAN/Wi-Fi"
                             };
-                            if ui
-                                .button(format!("{} ({tag}: {})", iface.name, iface.ip))
-                                .clicked()
+                            if secondary_button(
+                                ui,
+                                &format!("{} ({tag}: {})", iface.name, iface.ip),
+                            )
+                            .clicked()
                             {
                                 self.pairing_ip_input = iface.ip.to_string();
                             }
                         }
-                        if ui.small_button("Refresh IPs").clicked() {
+                        if secondary_button(ui, "Refresh IPs").clicked() {
                             self.local_ifaces = net::local_interfaces();
                         }
                     });
+                    ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         ui.add(
                             egui::TextEdit::singleline(&mut self.pairing_ip_input)
                                 .desired_width(180.0),
                         );
-                        if ui.button("Show pairing QR").clicked() {
+                        if primary_button(ui, true, "Show pairing QR").clicked() {
                             match self.pairing_ip_input.trim().parse::<Ipv4Addr>() {
                                 Ok(addr) => {
                                     self.error_banner.clear();
