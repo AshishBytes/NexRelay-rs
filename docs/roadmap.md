@@ -85,3 +85,17 @@ ADB listed no phone during verification. The physical restart, hotspot rediscove
 **Remaining Device Checks:** None for M1. All acceptance criteria met.
 
 **M1 Status:** ✓ COMPLETE - Native CLI harness verified on physical devices with offline hotspot operation.
+
+### 2026-12-10 · Ecosystem UI & Two-Way Sharing Build
+
+**Platform:** Windows 11 x64 (`x86_64-pc-windows-gnu` with LLVM-MinGW Clang + LLD) and Android ARM64 (`aarch64-linux-android`, compileSdk 35, minSdk 24, Gradle 8.7).
+
+**Commands & Outcomes:**
+- `cargo fmt --all -- --check`: PASSED
+- `cargo clippy --workspace --all-targets --locked -- -D warnings`: PASSED
+- `cargo test --workspace --locked`: PASSED (3 tests in `nexrelay-protocol`, 10 tests in `nexrelay-transfer`, including `Clipboard`, `DownloadHandoff`, `ListRoots`, `PullFile`, and transfer cancellation cleanup)
+- `cargo build --locked --release -p nexrelay-desktop`: PASSED (`target/release/nexrelay-desktop.exe`)
+- `.\scripts\build-android.ps1 -Ndk "$env:LOCALAPPDATA\NexRelayBuild\android-ndk-r30"`: PASSED (`target/aarch64-linux-android/release/libnexrelay_android.so`)
+- `gradle -p apps/android :app:assembleDebug --offline`: PASSED (`apps/android/app/build/outputs/apk/debug/app-debug.apk`)
+
+**Remaining Device Checks:** Install `app-debug.apk` on the OnePlus Nord (`f21e66f9`), pair once via QR under Devices, and run the two-way screenshot + document walkthrough over hotspot or local Wi-Fi.

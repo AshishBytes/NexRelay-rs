@@ -1,7 +1,10 @@
 use std::{
     net::{Ipv4Addr, SocketAddr, SocketAddrV4},
     path::Path,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -28,6 +31,7 @@ pub mod trusted;
 
 pub const SESSION_LIFETIME: Duration = Duration::from_secs(300);
 const BUFFER: usize = 64 * 1024;
+pub type ProgressCallback = Arc<dyn Fn(u64, u64) + Send + Sync>;
 
 pub struct Receiver {
     endpoint: Endpoint,
@@ -154,17 +158,43 @@ pub async fn send(invitation: &Invitation, source: &Path) -> Result<u64> {
 }
 
 async fn send_body(file: &mut File, stream: &mut SendStream, size: u64) -> Result<()> {
+    send_body_with(file, stream, size, None, None).await
+}
+
+pub(crate) async fn send_body_with(
+    file: &mut File,
+    stream: &mut SendStream,
+    size: u64,
+    cancel: Option<&AtomicBool>,
+    progress: Option<&ProgressCallback>,
+) -> Result<()> {
     let mut hash = digest::Context::new(&digest::SHA256);
     let mut buffer = vec![0; BUFFER];
     let mut remaining = size;
+    let mut sent = 0u64;
+    if let Some(cb) = progress {
+        cb(0, size);
+    }
     while remaining > 0 {
+        ensure!(
+            !cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)),
+            "transfer cancelled"
+        );
         let limit = remaining.min(BUFFER as u64) as usize;
         let count = file.read(&mut buffer[..limit]).await?;
         ensure!(count > 0, "source shrank while sending");
         hash.update(&buffer[..count]);
         stream.write_all(&buffer[..count]).await?;
         remaining -= count as u64;
+        sent += count as u64;
+        if let Some(cb) = progress {
+            cb(sent, size);
+        }
     }
+    ensure!(
+        !cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)),
+        "transfer cancelled"
+    );
     ensure!(
         file.read(&mut buffer[..1]).await? == 0,
         "source grew while sending"
@@ -174,10 +204,20 @@ async fn send_body(file: &mut File, stream: &mut SendStream, size: u64) -> Resul
 }
 
 async fn store_file(stream: &mut RecvStream, destination: &Path) -> Result<u64> {
+    store_file_with(stream, destination, None, None).await
+}
+
+pub(crate) async fn store_file_with(
+    stream: &mut RecvStream,
+    destination: &Path,
+    cancel: Option<&AtomicBool>,
+    progress: Option<&ProgressCallback>,
+) -> Result<u64> {
     let mut length = [0; 8];
     stream.read_exact(&mut length).await?;
     let size = u64::from_be_bytes(length);
     check_size(size)?;
+    ensure!(!destination.try_exists()?, "destination already exists");
     let parent = destination
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -187,7 +227,15 @@ async fn store_file(stream: &mut RecvStream, destination: &Path) -> Result<u64> 
     let mut hash = digest::Context::new(&digest::SHA256);
     let mut buffer = vec![0; BUFFER];
     let mut remaining = size;
+    let mut received = 0u64;
+    if let Some(cb) = progress {
+        cb(0, size);
+    }
     while remaining > 0 {
+        ensure!(
+            !cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)),
+            "transfer cancelled"
+        );
         let limit = remaining.min(BUFFER as u64) as usize;
         let Some(count) = stream.read(&mut buffer[..limit]).await? else {
             bail!("incomplete payload")
@@ -195,7 +243,15 @@ async fn store_file(stream: &mut RecvStream, destination: &Path) -> Result<u64> 
         hash.update(&buffer[..count]);
         file.write_all(&buffer[..count]).await?;
         remaining -= count as u64;
+        received += count as u64;
+        if let Some(cb) = progress {
+            cb(received, size);
+        }
     }
+    ensure!(
+        !cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)),
+        "transfer cancelled"
+    );
     let mut expected = [0; 32];
     stream.read_exact(&mut expected).await?;
     ensure!(

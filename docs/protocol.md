@@ -23,3 +23,14 @@ The receiver stages the payload beside the chosen destination. It validates the 
 Each receive invocation has a five-minute deadline. Unauthenticated handshake and authorization attempts have a ten-second deadline each. Invalid attempts do not publish a file. An authenticated transfer failure ends the session. Normal errors remove staging data. A process kill or power loss can leave temporary files or expired tickets. A stopped receiver's private key and authorization state are discarded. Limits and a single active receive protect local resources, though an active LAN peer can still delay service.
 
 TLS supplies channel integrity and confidentiality. SHA-256 provides an application-level check across reading, framing and staging. The digest is unkeyed and carries no independent identity guarantee.
+
+## Trusted sharing (`nexrelay/share/1` and `nexrelay/pair/1`)
+
+After one-time QR enrollment (`nexrelay/pair/1`), both Windows and Android listen on UDP port `46272` with mutual TLS (`nexrelay/share/1`), pinning the paired peer's certificate. Each bidirectional stream begins with a 4-byte length-prefixed JSON `Share` frame bounded by `FRAME_LIMIT` (`262144` bytes):
+
+- `Probe`: reachability check; receiver confirms with `stored`.
+- `Text`: UTF-8 note or link (1–4096 bytes); receiver persists to inbox and confirms with `stored`.
+- `Clipboard`: explicit or opt-in clipboard text (1–65536 bytes); receiver records history and confirms with `stored`.
+- `DownloadHandoff`: validated `http://` or `https://` URL with optional display filename, current byte offset, optional total bytes, and server range-resume indicator; receiver records handoff and confirms with `stored`.
+- `File`: sanitized display filename (1–255 bytes, no path separators or traversal) followed by `[8-byte BE length][payload][32-byte SHA-256]`, staged via `NamedTempFile` and committed with `persist_noclobber` inside a unique local directory before returning `stored`.
+- `ListRoots`, `ListFolder`, `PullFile`: browse and pull files strictly from Android folders explicitly granted via Storage Access Framework (`ACTION_OPEN_DOCUMENT_TREE`), returning JSON folder listings or `[8-byte BE length][payload][32-byte SHA-256]` on the reverse stream. Remote identifiers never select arbitrary filesystem paths.
