@@ -434,6 +434,8 @@ pub fn spawn_send_files(
                 };
                 let ev_p = events.clone();
                 let label_p = label.clone();
+                let awaiting_sent = Arc::new(AtomicBool::new(false));
+                let root_p = root.clone();
                 let progress: ProgressCallback = Arc::new(move |done, total| {
                     ev_p.send(AppEvent::TransferProgress {
                         id: tid,
@@ -442,6 +444,21 @@ pub fn spawn_send_files(
                         transferred: done,
                         total,
                     });
+                    if total > 0 && done >= total && !awaiting_sent.swap(true, Ordering::Relaxed) {
+                        if let Ok(db) = storage::open_db(&root_p) {
+                            let _ = storage::update_inbox_receipt(
+                                &db,
+                                inbox_id,
+                                "awaiting_confirmation",
+                                None,
+                            );
+                        }
+                        ev_p.send(AppEvent::TransferItemUpdated {
+                            inbox_id,
+                            receipt: "awaiting_confirmation".into(),
+                            detail: None,
+                        });
+                    }
                 });
                 let remote = trusted::share_with_options(
                     &identity,

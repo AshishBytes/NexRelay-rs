@@ -119,7 +119,11 @@ impl InboxItem {
     }
 
     pub fn is_sending(&self) -> bool {
-        self.receipt == "sending"
+        matches!(self.receipt.as_str(), "sending" | "awaiting_confirmation")
+    }
+
+    pub fn is_awaiting_confirmation(&self) -> bool {
+        self.receipt == "awaiting_confirmation"
     }
 
     pub fn is_failed(&self) -> bool {
@@ -129,7 +133,18 @@ impl InboxItem {
     pub fn delivery_status_label(&self) -> &'static str {
         match self.receipt.as_str() {
             "sending" => "Sending",
-            "failed" => "Failed",
+            "awaiting_confirmation" => "Waiting for receiver confirmation",
+            "failed" => {
+                if self
+                    .receipt_detail
+                    .as_deref()
+                    .is_some_and(|d| d.to_ascii_lowercase().contains("cancel"))
+                {
+                    "Cancelled"
+                } else {
+                    "Connection lost"
+                }
+            }
             _ => "Delivered",
         }
     }
@@ -307,7 +322,7 @@ pub fn fail_stale_sending_items(db: &Connection) -> Result<()> {
         "UPDATE inbox
          SET receipt = 'failed',
              receipt_detail = COALESCE(receipt_detail, 'Transfer interrupted before completion.')
-         WHERE receipt = 'sending'",
+         WHERE receipt IN ('sending', 'awaiting_confirmation')",
         [],
     )?;
     Ok(())
@@ -603,6 +618,13 @@ mod tests {
         )
         .unwrap();
 
+        update_inbox_receipt(&db, id1, "awaiting_confirmation", None).unwrap();
+        let items_mid = list_inbox(&db).unwrap();
+        let first_mid = items_mid.iter().find(|i| i.id == id1).unwrap();
+        assert_eq!(
+            first_mid.delivery_status_label(),
+            "Waiting for receiver confirmation"
+        );
         update_inbox_receipt(&db, id1, "delivered", None).unwrap();
         let items = list_inbox(&db).unwrap();
         assert_eq!(items.len(), 2);
@@ -614,7 +636,7 @@ mod tests {
         fail_stale_sending_items(&db).unwrap();
         let items_after = list_inbox(&db).unwrap();
         let second_after = items_after.iter().find(|i| i.id == id2).unwrap();
-        assert_eq!(second_after.delivery_status_label(), "Failed");
+        assert_eq!(second_after.delivery_status_label(), "Connection lost");
         assert!(second_after.receipt_detail.is_some());
     }
 }

@@ -206,7 +206,7 @@ class InboxStore(private val context: Context) :
             put("receipt", "failed")
             put("status_detail", "Transfer interrupted before completion.")
         }
-        writableDatabase.update("inbox", cv, "receipt = ?", arrayOf("sending"))
+        writableDatabase.update("inbox", cv, "receipt IN (?, ?)", arrayOf("sending", "awaiting_confirmation"))
     }
 
     fun listInbox(): List<InboxItem> {

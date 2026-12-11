@@ -55,6 +55,16 @@ class RelayEngine(private val context: Context) {
     @Volatile var windowFocused: Boolean = false; private set
 
     @Volatile var lastSharedClipText: String? = null
+    private val retryFileUris = java.util.concurrent.ConcurrentHashMap<Long, Uri>()
+    private val retryDownloadPayloads = java.util.concurrent.ConcurrentHashMap<Long, RetryDownload>()
+
+    private data class RetryDownload(
+        val url: String,
+        val filename: String?,
+        val bytesDone: Long,
+        val totalBytes: Long?,
+        val resumable: Boolean
+    )
 
     init {
         ensureChannels()
@@ -253,7 +263,12 @@ class RelayEngine(private val context: Context) {
         }
     }
 
-    fun sendFiles(uris: List<Uri>, onFinished: ((Boolean, String) -> Unit)? = null) {
+    fun sendFiles(
+        uris: List<Uri>,
+        overrideNames: List<String>? = null,
+        existingRowIds: List<Long>? = null,
+        onFinished: ((Boolean, String) -> Unit)? = null
+    ) {
         if (uris.isEmpty()) return
         val pj = peerJson ?: run {
             errorMessage = "Pair a PC under Devices first."
@@ -262,9 +277,21 @@ class RelayEngine(private val context: Context) {
             return
         }
         val targetPeer = peerName.ifBlank { "My PC" }
-        val rowIds = uris.map { uri ->
-            val (displayName, approxSize) = queryUriMeta(uri)
-            store.insertInbox(displayName, targetPeer, null, "file", "sent", approxSize, "sending")
+        val rowIds = if (existingRowIds != null && existingRowIds.size == uris.size) {
+            existingRowIds.also { ids ->
+                for ((i, rid) in ids.withIndex()) {
+                    retryFileUris[rid] = uris[i]
+                    store.updateInboxReceipt(rid, "sending", null)
+                }
+            }
+        } else {
+            uris.mapIndexed { idx, uri ->
+                val (metaName, approxSize) = queryUriMeta(uri)
+                val displayName = overrideNames?.getOrNull(idx)?.takeIf { it.isNotBlank() } ?: metaName
+                val rid = store.insertInbox(displayName, targetPeer, null, "file", "sent", approxSize, "sending")
+                retryFileUris[rid] = uri
+                rid
+            }
         }
         val tid = nextTransferId.getAndIncrement()
         activeTransferId = tid
@@ -285,7 +312,8 @@ class RelayEngine(private val context: Context) {
                     for ((idx, uri) in uris.withIndex()) {
                         currentIdx = idx
                         val rowId = rowIds[idx]
-                        val (name, tempFile, size) = stageUriToTemp(uri)
+                        val (metaName, tempFile, size) = stageUriToTemp(uri)
+                        val name = overrideNames?.getOrNull(idx)?.takeIf { it.isNotBlank() } ?: metaName
                         store.updateInboxFileInfo(rowId, name, size)
                         saveImageThumbnailIfApplicable(rowId, name, tempFile)
                         try {
@@ -299,12 +327,17 @@ class RelayEngine(private val context: Context) {
                             notifyObservers()
 
                             val item = JSONObject().put("kind", "File").put("name", name).toString()
+                            var markedAwaiting = false
                             val ip = RelayBridge.sendShare(
                                 tid, idJson, pj, item, tempFile.absolutePath, hint,
                                 object : RelayBridge.TransferCallback {
                                     override fun onProgress(transferred: Long, total: Long) {
                                         activeTransferred = transferred
                                         activeTotal = total
+                                        if (total > 0L && transferred >= total && !markedAwaiting) {
+                                            markedAwaiting = true
+                                            store.updateInboxReceipt(rowId, "awaiting_confirmation", null)
+                                        }
                                         notifyObservers()
                                     }
                                 }
@@ -314,6 +347,7 @@ class RelayEngine(private val context: Context) {
                                 reachableIp = ip
                                 lastSeenMs = System.currentTimeMillis()
                             }
+                            retryFileUris.remove(rowId)
                             store.updateInboxReceipt(rowId, "delivered", null)
                             notifyObservers()
                         } finally {
@@ -322,7 +356,7 @@ class RelayEngine(private val context: Context) {
                     }
                 } catch (e: Exception) {
                     allOk = false
-                    summary = e.message ?: "Send failed."
+                    summary = e.message ?: "Connection lost."
                     for (i in currentIdx until rowIds.size) {
                         store.updateInboxReceipt(rowIds[i], "failed", summary)
                     }
@@ -338,7 +372,12 @@ class RelayEngine(private val context: Context) {
         }.start()
     }
 
-    fun sendTextItem(kind: String, text: String, onFinished: ((Boolean, String) -> Unit)? = null) {
+    fun sendTextItem(
+        kind: String,
+        text: String,
+        existingRowId: Long? = null,
+        onFinished: ((Boolean, String) -> Unit)? = null
+    ) {
         val pj = peerJson ?: run {
             errorMessage = "Pair a PC under Devices first."
             notifyObservers()
@@ -347,7 +386,12 @@ class RelayEngine(private val context: Context) {
         }
         val targetPeer = peerName.ifBlank { "My PC" }
         val inboxKind = if (kind == "Clipboard") "clipboard" else "text"
-        val rowId = store.insertInbox(text, targetPeer, null, inboxKind, "sent", text.length.toLong(), "sending")
+        val rowId = if (existingRowId != null && existingRowId > 0L) {
+            store.updateInboxReceipt(existingRowId, "sending", null)
+            existingRowId
+        } else {
+            store.insertInbox(text, targetPeer, null, inboxKind, "sent", text.length.toLong(), "sending")
+        }
         val tid = nextTransferId.getAndIncrement()
         activeTransferId = tid
         activeTransferLabel = if (kind == "Clipboard") "Sending clipboard…" else "Sending note / link…"
@@ -380,7 +424,7 @@ class RelayEngine(private val context: Context) {
                     store.updateInboxReceipt(rowId, "delivered", null)
                 } catch (e: Exception) {
                     ok = false
-                    detail = e.message ?: "Send failed."
+                    detail = e.message ?: "Connection lost."
                     store.updateInboxReceipt(rowId, "failed", detail)
                     if (kind == "Clipboard") {
                         errorMessage = detail
@@ -395,6 +439,33 @@ class RelayEngine(private val context: Context) {
                 }
             }
         }.start()
+    }
+
+    fun canRetryItem(item: InboxStore.InboxItem): Boolean {
+        if (item.direction != "sent" || item.receipt != "failed") return false
+        if (item.kind == "file") return retryFileUris.containsKey(item.id)
+        return item.title.isNotBlank()
+    }
+
+    fun retryFailedItem(item: InboxStore.InboxItem, onFinished: ((Boolean, String) -> Unit)? = null) {
+        if (item.kind == "file") {
+            val uri = retryFileUris[item.id]
+            if (uri != null) {
+                sendFiles(listOf(uri), overrideNames = listOf(item.title), existingRowIds = listOf(item.id), onFinished = onFinished)
+            } else {
+                errorMessage = "Original file selection expired. Attach the file again."
+                notifyObservers()
+            }
+            return
+        }
+        val dl = retryDownloadPayloads[item.id]
+        if (dl != null) {
+            retryDownloadPayloads.remove(item.id)
+            sendDownloadHandoff(dl.url, dl.filename, dl.bytesDone, dl.totalBytes, dl.resumable, onFinished)
+            return
+        }
+        val shareKind = if (item.kind == "clipboard") "Clipboard" else "Text"
+        sendTextItem(shareKind, item.title, existingRowId = item.id, onFinished = onFinished)
     }
 
     fun sendDownloadHandoff(
