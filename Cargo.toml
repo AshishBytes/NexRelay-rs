@@ -6,6 +6,11 @@ members = ["crates/protocol", "crates/transfer", "apps/cli", "apps/android/nativ
 version = "0.1.0"
 edition = "2024"
 publish = false
+license = "MIT"
+authors = ["Ashish Singh"]
+repository = "https://github.com/AshishBytes/NexRelay-rs"
+homepage = "https://github.com/AshishBytes/NexRelay-rs"
+description = "Secure, offline-first file transfer between Android and Windows"
 
 [workspace.dependencies]
 anyhow = "1"
