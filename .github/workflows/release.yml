@@ -72,6 +72,13 @@ jobs:
       
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6.5.0
+        with:
+          gradle-version: '8.7'
       
       - name: Install NDK
         run: |
@@ -95,10 +102,7 @@ jobs:
           cargo build --locked --release --target aarch64-linux-android -p nexrelay-android
       
       - name: Build Android APK
-        run: |
-          cd apps/android
-          chmod +x ./gradlew
-          ./gradlew :app:assembleRelease
+        run: gradle -p apps/android :app:assembleRelease
       
       - name: Sign APK (Optional)
         # For production releases, add signing configuration
