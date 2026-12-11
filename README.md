@@ -4,9 +4,9 @@
 
 # NexRelay
 
-**Secure, offline-first file transfer between Android and Windows**
+**Secure, offline-first file and message transfer between Android and Windows**
 
-Share files directly between your phone and PC using QR codes—no cloud, no internet, no account required.
+Share files, screenshots, notes, links, and clipboard items directly between your phone and PC—no cloud, no internet, and no account required.
 
 [![Platforms](https://img.shields.io/badge/platform-Android%20%7C%20Windows-blue.svg)](https://github.com/AshishBytes/NexRelay-rs)
 [![Language](https://img.shields.io/badge/language-Rust-orange.svg)](https://www.rust-lang.org/)
@@ -14,118 +14,102 @@ Share files directly between your phone and PC using QR codes—no cloud, no int
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Release](https://img.shields.io/github/v/release/AshishBytes/NexRelay-rs?include_prereleases)](https://github.com/AshishBytes/NexRelay-rs/releases)
 
-[Features](#features) • [Quick Start](#quick-start) • [Building](#building-from-source) • [Architecture](#architecture) • [Documentation](#documentation)
+[Features](#features) · [Usage](#usage) · [Building from source](#building-from-source) · [Architecture](#architecture)
+
+![NexRelay Windows Inbox and Android Share](docs/assets/hero.png)
 
 </div>
 
 ---
 
-## Why NexRelay?
+## Why NexRelay
 
-**Stop relying on cloud services to transfer files between your own devices.**
+**Stop relying on cloud relays to move personal files between your own devices.**
 
-Traditional file sharing requires uploading to the cloud, waiting for sync, downloading on the other device—all while trusting third parties with your data. NexRelay eliminates the middleman entirely.
+Traditional sharing uploads your data to third-party servers, waits for sync, and downloads it back—requiring internet access and accounts. NexRelay connects your Windows PC and Android phone directly over local Wi-Fi or a mobile hotspot.
 
 ### The Problem
 
-- 📤 **Cloud dependency:** Upload → Wait → Download → Delete
-- 🔐 **Privacy concerns:** Your files pass through corporate servers
-- 🌐 **Internet required:** No transfer if you're offline
-- 💰 **Storage limits:** Hit caps on "free" tiers
-- 🐌 **Unnecessary latency:** Internet round-trip for local transfer
+- **Cloud dependency:** Files pass through remote Upload, Sync, and Download steps
+- **Privacy exposure:** Third-party servers see metadata or payloads
+- **Internet requirement:** Local transfers stall when offline or on a restricted LAN
+- **Account overhead:** Requires logins, quotas, or file-size limits
+- **Added latency:** Local-room transfers take an unnecessary internet round-trip
 
 ### The NexRelay Solution
 
-- 📱↔️💻 **Direct device-to-device:** No intermediate servers
-- 🔒 **Encrypted in transit:** TLS 1.3 with ephemeral credentials
-- ✈️ **Works offline:** Use your phone's hotspot, no internet needed
-- ⚡ **Fast local transfer:** QUIC protocol over UDP
-- 🆓 **No limits:** Transfer as much as you want
-- ✅ **Cryptographic verification:** SHA-256 integrity checks
+- **Direct peer-to-peer:** Connects directly between your PC and phone without intermediate servers
+- **Encrypted in transit:** Mutual TLS 1.3 over QUIC with persistent per-device trust after one-time pairing
+- **Works offline:** Operates over your phone's hotspot or local Wi-Fi without internet or DNS
+- **Fast local transport:** Streams files cleanly over QUIC/UDP with bounded memory
+- **Zero size quotas:** Transfer full-resolution photos, screenshots, documents, and folders locally
+- **Cryptographic verification:** SHA-256 payload digests and explicit storage receipts before marking Delivered
 
 <div align="center">
 
 | Traditional Cloud Sharing | NexRelay |
 |--------------------------|----------|
-| Requires internet connection | ✅ Works offline via hotspot |
-| Files pass through servers | ✅ Direct peer-to-peer |
-| Account & login required | ✅ No account needed |
-| Storage limits & quotas | ✅ Unlimited transfers |
-| Unclear what happens to your data | ✅ Transparent open-source code |
-| Slow internet upload/download | ✅ Fast local network speed |
+| Requires internet connection | Works offline via hotspot or local Wi-Fi |
+| Files pass through servers | Direct peer-to-peer QUIC connection |
+| Account and login required | No account or cloud relay needed |
+| Storage limits and quotas | Local network speed with no arbitrary quotas |
+| Opaque delivery guarantees | SHA-256 verification and confirmed storage receipts |
 
 </div>
+
+## Table of contents
+
+- [Why NexRelay](#why-nexrelay)
+- [Features](#features)
+- [Usage](#usage)
+- [Building from source](#building-from-source)
+- [Architecture](#architecture)
+- [Security model](#security-model)
+- [Documentation](#documentation)
+- [Roadmap](#roadmap)
+- [Contributing](#contributing)
+- [License](#license)
 
 ---
 
 ## Features
 
-### 🎯 Core Capabilities
+### Core capabilities
 
-- **📱 QR Code Pairing:** Scan a QR code on Windows to instantly pair your Android phone
-- **🔐 Secure Transfer:** TLS 1.3 encryption with ephemeral certificates and 256-bit secrets
-- **✅ Integrity Verification:** Automatic SHA-256 hash verification on both devices
-- **🛡️ Safe File Handling:** Never overwrites existing files—you control the destination
-- **📊 Transfer Receipts:** Both devices confirm successful storage
-- **⏱️ Time-Limited Sessions:** Invitations expire after 5 minutes for security
+- **QR Code Pairing:** Scan a QR code generated on Windows to establish persistent mutual-TLS trust on Android.
+- **Unified Device Workspace:** Browse a searchable timeline of received and sent files, screenshots, links, notes, and clipboard items with clear direction (`To` / `From`) and live delivery state.
+- **Confirmed Delivery Receipts:** Transfers display progress while streaming and mark **Delivered** only after the receiving device confirms safe storage.
+- **Integrity Verification:** Automatic SHA-256 payload digest validation across both endpoints.
+- **Safe File Handling:** Creates unique destination paths without silently clobbering existing files.
+- **Opt-In Clipboard & Folder Browsing:** Manual **Send clipboard** review modal plus granular Storage Access Framework folder grants on Android for browsing from Windows.
 
-### 💻 Platform Support
+### Platform support
 
-- **Windows:** Desktop GUI app with QR code display
-- **Android:** Mobile app with QR scanner (Android 7.0+, API 24+)
-- **CLI Tools:** Command-line interface for scripting and automation
-
-### 🔧 Technical Features
-
-- **QUIC + TLS 1.3:** Modern, fast transport protocol
-- **Offline-First:** No internet required—works on phone hotspots
-- **Single-File Architecture:** Native executables, no runtime dependencies
-- **Open Source:** Fully auditable Rust codebase
+- **Windows:** Native desktop GUI (`nexrelay-desktop`) built with `egui` and `wgpu`, drag-and-drop staging, file/folder picker, and local SQLite inbox history.
+- **Android:** Native Android app (Kotlin + JNI Rust engine, Android 7.0+ / API 24+) supporting the system picker, Share menu intents, and QR scanner.
+- **CLI Tools:** Cross-platform command-line sender and receiver (`nexrelay`) for headless workflows and loopback testing.
 
 ---
 
-## Quick Start
+## Usage
 
 ### Prerequisites
 
-- **Windows PC** connected to your phone's Wi-Fi hotspot
-- **Android phone** (Android 7.0+) with NexRelay Sender app installed
-- Both devices on the same local network
+- **Windows PC** and **Android phone** (Android 7.0+) on the same local Wi-Fi network or mobile hotspot.
+- **NexRelay Desktop** (`nexrelay-desktop`) on Windows and **NexRelay Sender** APK installed on Android.
 
-### Step 1: Set Up Phone Hotspot
+### Quick start
 
-1. Enable **Wi-Fi Hotspot** on your Android phone
-2. **Disable mobile data** (keep hotspot active)
-3. Connect your Windows PC to the phone's hotspot
-4. Keep USB cable connected (for ADB during development only)
-
-### Step 2: Start Windows Receiver
-
-1. Open **NexRelay Desktop** on Windows
-2. Enter your PC's Wi-Fi IP address (e.g., `192.168.43.20`)
-3. Choose where to save the file
-4. Click **"Start Receiving"**
-5. A QR code appears—leave it on screen
-
-### Step 3: Send from Android
-
-1. Open **NexRelay Sender** on your phone
-2. Tap **"Scan Windows QR and send test file"**
-3. Allow camera permission if prompted
-4. Point camera at the QR code on Windows
-5. Wait for transfer to complete
-
-### Step 4: Verify Transfer
-
-✅ Windows shows: Byte count, sender IP, file location  
-✅ Android shows: Receiver confirmation and SHA-256 hash  
-✅ Hashes match on both devices = successful transfer!
+1. Run `nexrelay-desktop` to open the Windows **Inbox**.
+2. Click **Add device** on both Windows and Android, enter the PC's local IPv4 address, and scan the QR code.
+3. Confirm pairing on Android and approve the phone in Windows Inbox (trust persists until you click **Forget device**).
+4. Open any file, link, or note on Android, tap **Share -> NexRelay -> My PC** (files save under `%LOCALAPPDATA%\NexRelay`).
 
 ---
 
-## Building from Source
+## Building from source
 
-### Windows Prerequisites
+### Windows prerequisites
 
 **Standard MSVC Toolchain (Recommended):**
 ```powershell
@@ -134,13 +118,10 @@ Traditional file sharing requires uploading to the cloud, waiting for sync, down
 rustup component add rustfmt clippy
 ```
 
-**Alternative GNU Toolchain (Advanced):**
-```powershell
-# Requires LLVM-MinGW on PATH
-# See docs/architecture.md for GNU build instructions
-```
+**Alternative GNU Toolchain:**
+See [docs/architecture.md](docs/architecture.md) for LLVM-MinGW toolchain setup.
 
-### Build Commands
+### Build commands
 
 ```powershell
 # Quality checks
@@ -148,41 +129,36 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 
-# Build CLI
+# Build CLI (outputs target/release/nexrelay.exe)
 cargo build --locked --release -p nexrelay
 
-# Build Desktop App
+# Build Desktop App (outputs target/release/nexrelay-desktop.exe)
 cargo build --locked --release -p nexrelay-desktop
 
-# Build for Android (requires NDK)
+# Build native Android Rust library (requires Android NDK)
 rustup target add aarch64-linux-android
 .\scripts\build-android.ps1 -Ndk C:\Android\Sdk\ndk\27.0.12077973
 ```
 
-### Android Development Setup
+### Android development setup
 
 **Prerequisites:**
 - Android NDK 27+ (or 30.0.16248370)
 - JDK 17
 - Gradle 8.7+
-- Android SDK Platform 35
-- Android Build Tools 35.0.0
+- Android SDK Platform 35 and Build Tools 35.0.0
 
-**Build Android App:**
+**Build and install Android APK:**
 ```powershell
-# Set environment variables
 $env:ANDROID_HOME = "C:\Android\Sdk"
 $env:ANDROID_NDK_HOME = "C:\Android\Sdk\ndk\27.0.12077973"
 $env:JAVA_HOME = "C:\Program Files\Java\jdk-17"
 
-# Build APK
 gradle -p apps/android :app:assembleDebug
-
-# Install on device
 adb -d install -r apps/android/app/build/outputs/apk/debug/app-debug.apk
 ```
 
-### Quick CLI Test (Windows Loopback)
+### Quick CLI test (Windows loopback)
 
 Test the transfer engine without Android:
 
@@ -194,14 +170,14 @@ cargo run --locked -p nexrelay -- receive 127.0.0.1:46271 received.txt local.inv
 **Terminal 2 - Sender:**
 ```powershell
 cargo run --locked -p nexrelay -- send local.invite README.md
-Get-FileHash README.md,received.txt  # Hashes should match!
+Get-FileHash README.md,received.txt
 ```
 
 ---
 
 ## Architecture
 
-### Project Structure
+### Project structure
 
 ```
 NexRelay/
@@ -209,9 +185,9 @@ NexRelay/
 │   ├── protocol/      Wire format, invitation structure, frame constants
 │   └── transfer/      QUIC+TLS engine, authentication, file streaming
 ├── apps/
-│   ├── cli/           Command-line sender/receiver (Windows/Android)
-│   ├── desktop/       Windows GUI (egui + WGPU)
-│   └── android/       Android app (Kotlin) + JNI bindings
+│   ├── cli/           Command-line sender/receiver (nexrelay)
+│   ├── desktop/       Windows GUI (nexrelay-desktop, egui + wgpu)
+│   └── android/       Android app (Kotlin) + JNI bindings (nexrelay-android)
 ├── docs/
 │   ├── architecture.md    Platform boundaries and design decisions
 │   ├── protocol.md        Wire protocol specification
@@ -222,132 +198,88 @@ NexRelay/
     └── run-hotspot-test.ps1   Automated acceptance testing
 ```
 
-### Core Technologies
+### Core technologies
 
 - **Language:** Rust (edition 2024, stable)
 - **Transport:** [Quinn](https://github.com/quinn-rs/quinn) (QUIC) + [rustls](https://github.com/rustls/rustls) (TLS 1.3)
-- **Desktop UI:** [egui](https://github.com/emilk/egui) (immediate mode GUI)
+- **Desktop UI:** [egui](https://github.com/emilk/egui) + `eframe`
 - **Mobile:** Android SDK + JNI bindings
 - **Cryptography:** [ring](https://github.com/briansmith/ring) (ECDSA, SHA-256, random generation)
 
-### Security Model
+## Security model
 
 | Component | Mechanism |
 |-----------|-----------|
-| **Confidentiality** | TLS 1.3 encryption |
-| **Integrity** | SHA-256 application-level verification |
+| **Confidentiality** | TLS 1.3 mutual authentication |
+| **Integrity** | SHA-256 application-level digest verification |
 | **Authentication** | 32-byte secret proves invitation possession |
-| **Authorization** | Receiver validates credentials before accepting |
-| **Non-repudiation** | Cryptographic receipt confirms storage |
+| **Authorization** | Receiver validates credentials before accepting payloads |
+| **Non-repudiation** | Explicit storage receipt before marking Delivered |
 
-**Threat Model:** Designed for trusted nearby devices on local networks. See [SECURITY.md](SECURITY.md) for details.
+See [SECURITY.md](SECURITY.md) for the threat model and vulnerability reporting guidelines.
 
 ---
 
 ## Documentation
 
-### User Guides
+### User guides
 
-- **[Quick Start](#quick-start)** - Get started in 5 minutes
-- **[Hotspot Test Procedure](docs/hotspot-test.md)** - Physical device testing
+- **[Usage](#usage)** - Pairing and everyday sharing
+- **[Hotspot Test Procedure](docs/hotspot-test.md)** - Physical device verification
 
-### Developer Docs
+### Developer docs
 
-- **[Architecture](docs/architecture.md)** - Platform boundaries, trust model, storage decisions
-- **[Protocol Specification](docs/protocol.md)** - Wire format, handshake, framing, receipts
+- **[Architecture](docs/architecture.md)** - Platform boundaries, trust model, and storage decisions
+- **[Protocol Specification](docs/protocol.md)** - Wire format, handshake, framing, and receipts
 - **[Roadmap](docs/roadmap.md)** - Milestone progress and test results
 - **[Contributing](CONTRIBUTING.md)** - Development workflow and guidelines
 - **[Security Policy](SECURITY.md)** - Threat model and vulnerability reporting
-
-### Quick Reference
-
-| Task | Command |
-|------|---------|
-| Run Windows receiver | `cargo run --locked -p nexrelay -- receive <IP:PORT> <destination> <invitation>` |
-| Run Windows desktop app | `cargo run --locked -p nexrelay-desktop` |
-| Build Android APK | `gradle -p apps/android :app:assembleDebug` |
-| Run tests | `cargo test --workspace --locked` |
-| Format check | `cargo fmt --all -- --check` |
-| Lint check | `cargo clippy --workspace --all-targets --locked -- -D warnings` |
 
 ---
 
 ## Roadmap
 
-| Milestone | Status | Features |
-|-----------|--------|----------|
-| **M1 · Secure Hotspot Transfer** | ✅ **Complete** | CLI tools, QR pairing, authenticated transfer, SHA-256 verification |
-| **M2 · Native Apps** | 🚧 **In Progress** | Windows GUI (egui), Android document picker, QR scanning |
-| **M3 · Trusted Devices** | 📋 Planned | Persistent pairing, mDNS discovery, SQLite history, text/links |
-| **M4 · Recoverable Transfers** | 📋 Planned | Folder support, resume capability, versioned manifests |
-| **M5 · System Integration** | 📋 Planned | Clipboard sharing, notifications, background operation |
+| Milestone | Status | Scope |
+|-----------|--------|-------|
+| **M1 · Secure Hotspot Transfer** | Complete | CLI tools, QR pairing, authenticated transfer, SHA-256 verification |
+| **M2 · Native Apps** | Complete | Windows desktop GUI, Android Share menu, SAF folder picker, QR scanner |
+| **M3 · Trusted Workspace** | Complete | Persistent mTLS trust, SQLite timeline history, receipts, clipboard modal, retry |
+| **M4 · Folder Sync Engine** | In Progress | Folder pair configuration UI built; automatic background sync pending |
+| **M5 · Remote Connectivity** | Planned | Explicit off-LAN relay state reserved; local offline operation stays default |
 
-**Current Release:** v0.1.0 (M1 complete, M2 in progress)
-
-See [docs/roadmap.md](docs/roadmap.md) for detailed progress and test results.
+See [docs/roadmap.md](docs/roadmap.md) for verification logs and device check records.
 
 ---
 
 ## Contributing
 
-Contributions are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md) for:
-
-- Development workflow
-- Code style guidelines
-- Testing requirements
-- Security considerations
-- Pull request process
-
-### Quick Start for Contributors
+Contributions are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request.
 
 ```powershell
-# 1. Fork and clone the repository
 git clone https://github.com/YourUsername/NexRelay-rs.git
 cd NexRelay-rs
-
-# 2. Create a branch
-git checkout -b feature/your-feature-name
-
-# 3. Make changes and test
 cargo test --workspace --locked
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo fmt --all -- --check
-
-# 4. Commit and push
-git commit -m "Add feature: description"
-git push origin feature/your-feature-name
-
-# 5. Open a pull request on GitHub
 ```
 
 ---
 
 ## License
 
-This project is licensed under the **MIT License** - see the [LICENSE](LICENSE) file for details.
+This project is licensed under the **MIT License** - see [LICENSE](LICENSE) for details.
 
 ---
 
 ## Acknowledgments
 
-- **[ytm-rs](https://github.com/grapedjuice/ytm-rs)** - Architectural inspiration for desktop UI design
-- **Rust Community** - For excellent networking and cryptography libraries
-- **Quinn & rustls** - Modern QUIC and TLS implementations
-
----
-
-## Support
-
-- **Issues:** [GitHub Issues](https://github.com/AshishBytes/NexRelay-rs/issues)
-- **Security:** See [SECURITY.md](SECURITY.md) for vulnerability reporting
-- **Discussions:** [GitHub Discussions](https://github.com/AshishBytes/NexRelay-rs/discussions)
+- **[ytm-rs](https://github.com/grapedjuice/ytm-rs)** - Repository presentation and desktop architectural inspiration
+- **Quinn & rustls** - QUIC and TLS 1.3 transport primitives
 
 ---
 
 <div align="center">
 
-**Made with ❤️ and Rust**
-
-[⬆ Back to Top](#nexrelay)
+Built with Rust · [Back to top](#nexrelay)
 
 </div>

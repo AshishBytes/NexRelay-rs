@@ -14,12 +14,12 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      
+
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
-      
+
       - name: Cache Cargo
         uses: actions/cache@v4
         with:
@@ -28,25 +28,31 @@ jobs:
             ~/.cargo/git
             target
           key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
-      
+
+      - name: Check formatting and lints
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+
       - name: Run Tests
         run: cargo test --locked --workspace
-      
+
       - name: Build CLI
         run: cargo build --locked --release -p nexrelay
-      
+
       - name: Build Desktop App
         run: cargo build --locked --release -p nexrelay-desktop
-      
+
       - name: Package Windows Binaries
+        shell: pwsh
         run: |
-          mkdir release
-          cp target/release/nexrelay.exe release/nexrelay-cli.exe
-          cp target/release/nexrelay-desktop.exe release/nexrelay-desktop.exe
-          cp README.md release/
-          cp LICENSE release/
-          Compress-Archive -Path release/* -DestinationPath nexrelay-windows-${{ github.ref_name }}.zip
-      
+          New-Item -ItemType Directory -Force -Path release | Out-Null
+          Copy-Item target/release/nexrelay.exe release/nexrelay.exe
+          Copy-Item target/release/nexrelay-desktop.exe release/nexrelay-desktop.exe
+          Copy-Item README.md release/
+          Copy-Item LICENSE release/
+          Compress-Archive -Force -Path release/* -DestinationPath "nexrelay-windows-${{ github.ref_name }}.zip"
+
       - name: Upload Windows Artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -58,33 +64,31 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      
+
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
           java-version: '17'
-      
+
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android
-      
+
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
-        with:
-          packages: platform-tools
 
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v6.5.0
+      - name: Install Android Platform and NDK
+        run: |
+          sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;27.0.12077973"
+          echo "ANDROID_NDK_HOME=$ANDROID_SDK_ROOT/ndk/27.0.12077973" >> $GITHUB_ENV
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.7'
-      
-      - name: Install NDK
-        run: |
-          sdkmanager "ndk;27.0.12077973"
-          echo "ANDROID_NDK_HOME=$ANDROID_SDK_ROOT/ndk/27.0.12077973" >> $GITHUB_ENV
-      
+
       - name: Cache Cargo
         uses: actions/cache@v4
         with:
@@ -93,25 +97,25 @@ jobs:
             ~/.cargo/git
             target
           key: ${{ runner.os }}-android-cargo-${{ hashFiles('**/Cargo.lock') }}
-      
+
       - name: Build Android Native Library
         run: |
-          export CC_aarch64_linux_android="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android35-clang"
+          export CC_aarch64_linux_android="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang"
           export AR_aarch64_linux_android="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar"
-          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android35-clang"
-          cargo build --locked --release --target aarch64-linux-android -p nexrelay-android
-      
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang"
+          cargo build --locked --release --target aarch64-linux-android -p nexrelay -p nexrelay-android
+
       - name: Build Android APK
         run: gradle -p apps/android :app:assembleRelease
-      
-      - name: Sign APK (Optional)
-        # For production releases, add signing configuration
-        run: echo "APK built but unsigned. Configure signing for production."
-      
-      - name: Rename APK
+
+      - name: Stage APK Artifact
         run: |
-          cp apps/android/app/build/outputs/apk/release/app-release-unsigned.apk nexrelay-sender-${{ github.ref_name }}.apk
-      
+          if [ -f apps/android/app/build/outputs/apk/release/app-release-unsigned.apk ]; then
+            cp apps/android/app/build/outputs/apk/release/app-release-unsigned.apk "nexrelay-sender-${{ github.ref_name }}.apk"
+          else
+            cp apps/android/app/build/outputs/apk/release/app-release.apk "nexrelay-sender-${{ github.ref_name }}.apk"
+          fi
+
       - name: Upload Android Artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -124,54 +128,49 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      
+
       - name: Download Windows Artifacts
         uses: actions/download-artifact@v4
         with:
           name: windows-binaries
-      
+
       - name: Download Android Artifacts
         uses: actions/download-artifact@v4
         with:
           name: android-apk
-      
+
       - name: Extract Version from Tag
         id: get_version
         run: echo "VERSION=${GITHUB_REF#refs/tags/v}" >> $GITHUB_OUTPUT
-      
+
       - name: Create Release
-        uses: softprops/action-gh-release@v1
+        uses: softprops/action-gh-release@v2
         with:
           name: NexRelay ${{ steps.get_version.outputs.VERSION }}
           body: |
             ## NexRelay ${{ steps.get_version.outputs.VERSION }}
-            
-            **Offline-first file transfer between Android and Windows**
-            
+
+            **Offline-first file and message transfer between Android and Windows**
+
             ### Downloads
-            
+
             - **Windows:** `nexrelay-windows-${{ github.ref_name }}.zip`
-              - Includes CLI (`nexrelay-cli.exe`) and Desktop app (`nexrelay-desktop.exe`)
-            
+              - Includes CLI (`nexrelay.exe`) and Desktop app (`nexrelay-desktop.exe`)
+
             - **Android:** `nexrelay-sender-${{ github.ref_name }}.apk`
               - Install on Android 7.0+ (API 24+)
               - Requires camera permission for QR scanning
-            
-            ### What's New
-            
-            See [CHANGELOG.md](CHANGELOG.md) for detailed changes.
-            
+
             ### Getting Started
-            
-            1. Install Windows desktop app
-            2. Install Android APK on your phone
-            3. Open Windows app, enter IP address, generate QR code
-            4. Scan QR code with Android app
-            5. Send files!
-            
+
+            1. Run `nexrelay-desktop.exe` on Windows and install the APK on Android
+            2. Click **Add device** on both devices, enter the PC's local IPv4 address, and scan the QR code
+            3. Confirm pairing on Android and approve the phone in Windows Inbox
+            4. Share files, links, or notes over local Wi-Fi or hotspot
+
             ### Documentation
-            
-            - [README](README.md) - Quick start and build instructions
+
+            - [README](README.md) - Usage and build instructions
             - [Architecture](docs/architecture.md) - Design decisions
             - [Protocol](docs/protocol.md) - Wire protocol specification
             - [Security](SECURITY.md) - Threat model and best practices
