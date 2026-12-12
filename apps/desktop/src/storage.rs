@@ -178,9 +178,22 @@ pub struct DownloadHandoffEntry {
     pub created_at: String,
 }
 
+/// Resolves the storage root for `inbox.sqlite3`, settings, and received files.
+/// Uses `<exe_dir>/data` when `<exe_dir>/portable.txt` exists; otherwise `<local_app_data>/NexRelay`.
+pub fn resolve_app_root(exe_dir: Option<&Path>, local_app_data: Option<&Path>) -> Result<PathBuf> {
+    if let Some(dir) = exe_dir.filter(|dir| dir.join("portable.txt").is_file()) {
+        return Ok(dir.join("data"));
+    }
+    let local = local_app_data.context("missing LOCALAPPDATA")?;
+    Ok(local.join("NexRelay"))
+}
+
 pub fn app_root() -> Result<PathBuf> {
-    let root = PathBuf::from(std::env::var_os("LOCALAPPDATA").context("missing LOCALAPPDATA")?)
-        .join("NexRelay");
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf));
+    let local_app_data = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    let root = resolve_app_root(exe_dir.as_deref(), local_app_data.as_deref())?;
     fs::create_dir_all(root.join("files"))?;
     Ok(root)
 }
@@ -638,5 +651,39 @@ mod tests {
         let second_after = items_after.iter().find(|i| i.id == id2).unwrap();
         assert_eq!(second_after.delivery_status_label(), "Connection lost");
         assert!(second_after.receipt_detail.is_some());
+    }
+
+    #[test]
+    fn resolve_app_root_respects_portable_marker() {
+        let exe_dir = tempfile::tempdir().unwrap();
+        let local_app_data = tempfile::tempdir().unwrap();
+
+        // Standard mode uses LOCALAPPDATA\NexRelay when portable.txt is absent.
+        assert_eq!(
+            resolve_app_root(Some(exe_dir.path()), Some(local_app_data.path())).unwrap(),
+            local_app_data.path().join("NexRelay")
+        );
+
+        // A directory named portable.txt must not trigger portable mode.
+        fs::create_dir(exe_dir.path().join("portable.txt")).unwrap();
+        assert_eq!(
+            resolve_app_root(Some(exe_dir.path()), Some(local_app_data.path())).unwrap(),
+            local_app_data.path().join("NexRelay")
+        );
+        fs::remove_dir(exe_dir.path().join("portable.txt")).unwrap();
+
+        // When portable.txt is a file beside the executable, store data under ./data.
+        fs::write(exe_dir.path().join("portable.txt"), "portable\n").unwrap();
+        assert_eq!(
+            resolve_app_root(Some(exe_dir.path()), Some(local_app_data.path())).unwrap(),
+            exe_dir.path().join("data")
+        );
+        assert_eq!(
+            resolve_app_root(Some(exe_dir.path()), None).unwrap(),
+            exe_dir.path().join("data")
+        );
+
+        // Without portable.txt and without LOCALAPPDATA, resolution fails cleanly.
+        assert!(resolve_app_root(None, None).is_err());
     }
 }

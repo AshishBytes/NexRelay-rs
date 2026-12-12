@@ -8,8 +8,8 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   windows:
@@ -47,6 +47,48 @@ jobs:
         run: |
           cargo build --locked --release -p nexrelay
           cargo build --locked --release -p nexrelay-desktop
+
+      - name: Check Markdown links and images
+        shell: pwsh
+        run: ./scripts/check-links.ps1
+
+      - name: Lint and compile-check Windows installer script
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $iss = (Resolve-Path "installer\nexrelay.iss").Path
+          $raw = Get-Content -LiteralPath $iss -Raw
+          if ($raw -notmatch 'PrivilegesRequired=lowest') { throw "installer/nexrelay.iss must set PrivilegesRequired=lowest" }
+          if ($raw -notmatch 'ArchitecturesAllowed=') { throw "installer/nexrelay.iss must restrict target architectures" }
+          if ($raw -match 'portable\.txt') { throw "installer/nexrelay.iss must never bundle portable.txt" }
+
+          $iscc = Get-Command ISCC.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source
+          if (!$iscc) {
+            foreach ($p in @(
+              "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+              "C:\Program Files\Inno Setup 6\ISCC.exe"
+            )) {
+              if (Test-Path $p) { $iscc = $p; break }
+            }
+          }
+          if (!$iscc) {
+            choco install innosetup -y --no-progress
+            foreach ($p in @(
+              "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+              "C:\Program Files\Inno Setup 6\ISCC.exe"
+            )) {
+              if (Test-Path $p) { $iscc = $p; break }
+            }
+          }
+          if (!$iscc) { throw "ISCC.exe not found" }
+
+          $outDir = Join-Path $env:RUNNER_TEMP "ci-iss-check"
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+          $repoRoot = (Get-Location).Path
+          $binDir = Join-Path $repoRoot "target\release"
+          & $iscc "/DAppVersion=0.0.0" "/DTag=v0.0.0-ci" "/DArch=x64" "/DBinDir=$binDir" "/DRepoRoot=$repoRoot" "/DOutDir=$outDir" $iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC lint compile failed with exit code $LASTEXITCODE" }
+          Remove-Item -Recurse -Force $outDir
 
   android:
     name: Android Debug Build

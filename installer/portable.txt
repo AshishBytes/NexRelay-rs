@@ -1,0 +1,3 @@
+NexRelay portable mode marker.
+Keep this file alongside nexrelay-desktop.exe to store the SQLite inbox, settings,
+and received files under ./data instead of %LOCALAPPDATA%\NexRelay.
