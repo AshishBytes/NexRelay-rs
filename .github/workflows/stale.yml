@@ -14,7 +14,7 @@ jobs:
     name: Mark and close inactive issues and PRs
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/stale@v9
+      - uses: actions/stale@v10
         with:
           stale-issue-message: >
             This issue has been marked as stale after 60 days without activity.

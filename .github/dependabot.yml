@@ -8,6 +8,18 @@ updates:
     open-pull-requests-limit: 5
     commit-message:
       prefix: "chore(deps)"
+    groups:
+      rust-dependencies:
+        patterns:
+          - "*"
+    ignore:
+      # Major 0.x / 28+ upgrades require deliberate code migration across app.rs / JNI bindings
+      - dependency-name: "eframe"
+        versions: [">= 0.34.0"]
+      - dependency-name: "jni"
+        versions: [">= 0.22.0"]
+      - dependency-name: "wgpu"
+        versions: [">= 28.0.0"]
 
   - package-ecosystem: "gradle"
     directory: "/apps/android"
@@ -17,12 +29,26 @@ updates:
     open-pull-requests-limit: 5
     commit-message:
       prefix: "chore(deps-android)"
+    groups:
+      android-gradle:
+        patterns:
+          - "*"
+    ignore:
+      # AGP 9.x requires Gradle 9.6+ and Kotlin 2.x requires Gradle 8.14+; CI/project pins Gradle 8.7
+      - dependency-name: "com.android.application"
+        versions: [">= 9.0.0"]
+      - dependency-name: "org.jetbrains.kotlin.android"
+        versions: [">= 2.0.0"]
 
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
       interval: "weekly"
       day: "monday"
-    open-pull-requests-limit: 5
+    open-pull-requests-limit: 3
     commit-message:
       prefix: "chore(ci)"
+    groups:
+      github-actions:
+        patterns:
+          - "*"
