@@ -9,7 +9,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 anyhow.workspace = true
-jni = { version = "0.21", default-features = false }
+jni = { version = "0.22", default-features = false }
 nexrelay-protocol.workspace = true
 nexrelay-transfer.workspace = true
 tokio = { workspace = true, features = ["sync"] }
