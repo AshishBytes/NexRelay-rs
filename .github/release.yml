@@ -1,0 +1,34 @@
+changelog:
+  exclude:
+    authors:
+      - dependabot[bot]
+      - dependabot
+      - github-actions[bot]
+      - github-actions
+      - copilot-swe-agent[bot]
+  categories:
+    - title: Features
+      labels:
+        - enhancement
+        - feature
+    - title: Fixes
+      labels:
+        - bug
+        - fix
+    - title: Docs
+      labels:
+        - docs
+        - documentation
+    - title: Dependencies
+      labels:
+        - dependencies
+        - rust
+        - java
+        - github_actions
+    - title: Maintenance
+      labels:
+        - ci
+        - chore
+    - title: Other Changes
+      labels:
+        - "*"

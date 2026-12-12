@@ -3,14 +3,100 @@ name: Release
 on:
   push:
     tags:
-      - 'v*'
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Build, package, and smoke test without publishing a GitHub Release'
+        required: true
+        type: boolean
+        default: true
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
+  preflight:
+    name: Preflight Version Check
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      is_dry_run: ${{ steps.meta.outputs.is_dry_run }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Validate workspace, Android, and tag versions
+        id: meta
+        run: |
+          set -euo pipefail
+
+          CARGO_VERSION="$(python3 -c '
+          import pathlib, re
+          text = pathlib.Path("Cargo.toml").read_text(encoding="utf-8")
+          m = re.search(r"(?ms)^\[workspace\.package\].*?^version\s*=\s*\"([^\"]+)\"", text)
+          assert m, "Missing [workspace.package] version in Cargo.toml"
+          print(m.group(1))
+          ')"
+
+          read -r ANDROID_VERSION ANDROID_CODE <<<"$(python3 -c '
+          import pathlib, re
+          text = pathlib.Path("apps/android/app/build.gradle").read_text(encoding="utf-8")
+          mv = re.search(r"versionName\s+[\x27\"]([^\x27\"]+)[\x27\"]", text)
+          mc = re.search(r"versionCode\s+(\d+)", text)
+          assert mv and mc, "Missing versionName or versionCode in apps/android/app/build.gradle"
+          print(mv.group(1), mc.group(1))
+          ')"
+
+          echo "Cargo workspace version : $CARGO_VERSION"
+          echo "Android versionName     : $ANDROID_VERSION"
+          echo "Android versionCode     : $ANDROID_CODE"
+
+          if [ "$CARGO_VERSION" != "$ANDROID_VERSION" ]; then
+            echo "::error::Version mismatch: Cargo.toml ($CARGO_VERSION) != Android versionName ($ANDROID_VERSION)"
+            exit 1
+          fi
+
+          if [ "${{ github.event_name }}" = "push" ]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+            TAG_VERSION="${TAG#v}"
+            IS_DRY_RUN="false"
+
+            if [ "$TAG_VERSION" != "$CARGO_VERSION" ]; then
+              echo "::error::Tag version ($TAG_VERSION from $TAG) does not match Cargo.toml ($CARGO_VERSION)"
+              exit 1
+            fi
+
+            PREV_TAG="$(git tag -l 'v*.*.*' --sort=-v:refname | grep -Fxv "$TAG" | head -n 1 || true)"
+            if [ -n "$PREV_TAG" ]; then
+              PREV_CODE="$(git show "${PREV_TAG}:apps/android/app/build.gradle" | python3 -c '
+          import sys, re
+          text = sys.stdin.read()
+          mc = re.search(r"versionCode\s+(\d+)", text)
+          print(mc.group(1) if mc else "0")
+          ')"
+              echo "Previous tag ($PREV_TAG) Android versionCode: $PREV_CODE"
+              if [ "$ANDROID_CODE" -le "$PREV_CODE" ]; then
+                echo "::error::Android versionCode ($ANDROID_CODE) must be strictly greater than $PREV_TAG ($PREV_CODE)"
+                exit 1
+              fi
+            fi
+          else
+            TAG="v${CARGO_VERSION}"
+            IS_DRY_RUN="${{ inputs.dry_run }}"
+          fi
+
+          {
+            echo "tag=$TAG"
+            echo "version=$CARGO_VERSION"
+            echo "is_dry_run=$IS_DRY_RUN"
+          } >> "$GITHUB_OUTPUT"
+
   build-windows:
     name: Build Windows (${{ matrix.arch }})
+    needs: preflight
     runs-on: windows-latest
     strategy:
       fail-fast: false
@@ -36,7 +122,7 @@ jobs:
           if (Test-Path "C:\Program Files\LLVM\bin\clang.exe") {
             echo "C:\Program Files\LLVM\bin" >> $env:GITHUB_PATH
           } elseif (!(Get-Command clang -ErrorAction SilentlyContinue)) {
-            choco install llvm --no-progress
+            choco install llvm -y --no-progress
             echo "C:\Program Files\LLVM\bin" >> $env:GITHUB_PATH
           }
 
@@ -63,25 +149,23 @@ jobs:
           cargo build --locked --release --target ${{ matrix.target }} -p nexrelay
           cargo build --locked --release --target ${{ matrix.target }} -p nexrelay-desktop
 
-      - name: Package Windows bundle
+      - name: Stage Windows binaries
         shell: pwsh
         run: |
-          $binDir = "target/${{ matrix.target }}/release"
-          New-Item -ItemType Directory -Force -Path release-bundle | Out-Null
-          Copy-Item "$binDir/nexrelay.exe" release-bundle/nexrelay.exe
-          Copy-Item "$binDir/nexrelay-desktop.exe" release-bundle/nexrelay-desktop.exe
-          Copy-Item README.md release-bundle/
-          Copy-Item LICENSE release-bundle/
-          Compress-Archive -Force -Path release-bundle/* -DestinationPath "nexrelay-windows-${{ matrix.arch }}-${{ github.ref_name }}.zip"
+          $binDir = "target\${{ matrix.target }}\release"
+          New-Item -ItemType Directory -Force -Path staged-bin | Out-Null
+          Copy-Item "$binDir\nexrelay.exe" staged-bin\nexrelay.exe
+          Copy-Item "$binDir\nexrelay-desktop.exe" staged-bin\nexrelay-desktop.exe
 
-      - name: Upload Windows artifact
+      - name: Upload Windows binaries
         uses: actions/upload-artifact@v7
         with:
-          name: windows-${{ matrix.arch }}
-          path: nexrelay-windows-${{ matrix.arch }}-${{ github.ref_name }}.zip
+          name: bin-windows-${{ matrix.arch }}
+          path: staged-bin/
 
   build-android:
-    name: Build Android APK
+    name: Build & Sign Android APK
+    needs: preflight
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -103,7 +187,7 @@ jobs:
           packages: platform-tools platforms;android-35 build-tools;35.0.0 ndk;27.0.12077973
 
       - name: Configure Android NDK environment
-        run: echo "ANDROID_NDK_HOME=$ANDROID_SDK_ROOT/ndk/27.0.12077973" >> $GITHUB_ENV
+        run: echo "ANDROID_NDK_HOME=$ANDROID_SDK_ROOT/ndk/27.0.12077973" >> "$GITHUB_ENV"
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v5
@@ -128,68 +212,376 @@ jobs:
           export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang"
           cargo build --locked --release --target aarch64-linux-android -p nexrelay -p nexrelay-android
 
-      - name: Build Android APK
+      - name: Build Android release APK
         run: gradle -p apps/android :app:assembleRelease
 
-      - name: Stage APK artifact
+      - name: Align, sign, and verify release APK
+        env:
+          TAG: ${{ needs.preflight.outputs.tag }}
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          if [ -f apps/android/app/build/outputs/apk/release/app-release.apk ]; then
-            cp apps/android/app/build/outputs/apk/release/app-release.apk "nexrelay-android-${{ github.ref_name }}.apk"
-          else
-            cp apps/android/app/build/outputs/apk/release/app-release-unsigned.apk "nexrelay-android-${{ github.ref_name }}.apk"
+          set -euo pipefail
+          if [ -z "$ANDROID_KEYSTORE_B64" ] || [ -z "$ANDROID_KEYSTORE_PASSWORD" ] || [ -z "$ANDROID_KEY_ALIAS" ] || [ -z "$ANDROID_KEY_PASSWORD" ]; then
+            echo "::error::Android release signing secrets are not configured."
+            exit 1
           fi
 
-      - name: Upload Android artifact
+          BUILD_TOOLS="$ANDROID_SDK_ROOT/build-tools/35.0.0"
+          UNSIGNED_APK="apps/android/app/build/outputs/apk/release/app-release-unsigned.apk"
+          if [ ! -f "$UNSIGNED_APK" ]; then
+            UNSIGNED_APK="apps/android/app/build/outputs/apk/release/app-release.apk"
+          fi
+          if [ ! -f "$UNSIGNED_APK" ]; then
+            echo "::error::Expected Gradle APK output was not found."
+            exit 1
+          fi
+
+          ALIGNED_APK="app-release-aligned.apk"
+          FINAL_APK="nexrelay-android-${TAG}.apk"
+          KEYSTORE_FILE="$(mktemp -t nexrelay-ks-XXXXXX.jks)"
+          trap 'rm -f "$KEYSTORE_FILE" "$ALIGNED_APK"' EXIT
+
+          "$BUILD_TOOLS/zipalign" -f -p 4 "$UNSIGNED_APK" "$ALIGNED_APK"
+          printf '%s' "$ANDROID_KEYSTORE_B64" | base64 -d > "$KEYSTORE_FILE"
+
+          "$BUILD_TOOLS/apksigner" sign \
+            --ks "$KEYSTORE_FILE" \
+            --ks-key-alias "$ANDROID_KEY_ALIAS" \
+            --ks-pass env:ANDROID_KEYSTORE_PASSWORD \
+            --key-pass env:ANDROID_KEY_PASSWORD \
+            --out "$FINAL_APK" \
+            "$ALIGNED_APK"
+
+          "$BUILD_TOOLS/apksigner" verify --print-certs "$FINAL_APK"
+          "$BUILD_TOOLS/aapt" dump badging "$FINAL_APK" | head -n 5
+
+      - name: Upload Android APK artifact
         uses: actions/upload-artifact@v7
         with:
           name: android-apk
-          path: nexrelay-android-${{ github.ref_name }}.apk
+          path: nexrelay-android-${{ needs.preflight.outputs.tag }}.apk
 
-  create-release:
-    name: Create GitHub Release
-    needs: [build-windows, build-android]
-    runs-on: ubuntu-latest
+  package:
+    name: Package Windows Installers, Zips & Checksums
+    needs: [preflight, build-windows, build-android]
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
 
-      - name: Download release artifacts
+      - name: Download Windows x64 binaries
         uses: actions/download-artifact@v8
         with:
-          path: release-assets
-          merge-multiple: true
+          name: bin-windows-x64
+          path: staging/x64
 
-      - name: Generate SHA-256 checksums
-        working-directory: release-assets
-        run: |
-          sha256sum nexrelay-* > SHA256SUMS.txt
-          cat SHA256SUMS.txt
-
-      - name: Extract version from tag
-        id: get_version
-        run: echo "VERSION=${GITHUB_REF#refs/tags/v}" >> $GITHUB_OUTPUT
-
-      - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v3
+      - name: Download Windows ARM64 binaries
+        uses: actions/download-artifact@v8
         with:
-          name: NexRelay ${{ steps.get_version.outputs.VERSION }}
-          generate_release_notes: true
-          fail_on_unmatched_files: true
-          make_latest: 'true'
-          body: |
-            ## NexRelay ${{ steps.get_version.outputs.VERSION }}
+          name: bin-windows-arm64
+          path: staging/arm64
 
-            **Offline-first file and message transfer between Android and Windows**
+      - name: Download signed Android APK
+        uses: actions/download-artifact@v8
+        with:
+          name: android-apk
+          path: release-assets
 
-            ### Downloads
+      - name: Ensure Inno Setup 6.3+ is installed
+        shell: pwsh
+        run: |
+          $iscc = Get-Command ISCC.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source
+          if (!$iscc) {
+            foreach ($p in @(
+              "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+              "C:\Program Files\Inno Setup 6\ISCC.exe"
+            )) {
+              if (Test-Path $p) { $iscc = $p; break }
+            }
+          }
+          if (!$iscc) {
+            choco install innosetup -y --no-progress
+            foreach ($p in @(
+              "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+              "C:\Program Files\Inno Setup 6\ISCC.exe"
+            )) {
+              if (Test-Path $p) { $iscc = $p; break }
+            }
+          }
+          if (!$iscc) { throw "ISCC.exe was not found after Inno Setup setup." }
+          $innoDir = Split-Path -Parent $iscc
+          echo "$innoDir" >> $env:GITHUB_PATH
+          & $iscc /? | Select-Object -First 2
 
-            - **Windows (x64):** `nexrelay-windows-x64-${{ github.ref_name }}.zip` (`nexrelay-desktop.exe` and `nexrelay.exe`)
-            - **Windows (ARM64):** `nexrelay-windows-arm64-${{ github.ref_name }}.zip` (`nexrelay-desktop.exe` and `nexrelay.exe`)
-            - **Android (arm64-v8a):** `nexrelay-android-${{ github.ref_name }}.apk` (Android 7.0+ / API 24+)
-            - **Checksums:** `SHA256SUMS.txt`
-          files: |
-            release-assets/nexrelay-windows-x64-${{ github.ref_name }}.zip
-            release-assets/nexrelay-windows-arm64-${{ github.ref_name }}.zip
-            release-assets/nexrelay-android-${{ github.ref_name }}.apk
-            release-assets/SHA256SUMS.txt
-          draft: false
-          prerelease: false
+      - name: Build portable zips and Windows installers
+        shell: pwsh
+        env:
+          TAG: ${{ needs.preflight.outputs.tag }}
+          VERSION: ${{ needs.preflight.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $repoRoot = (Get-Location).Path
+          $releaseAssets = Join-Path $repoRoot "release-assets"
+          New-Item -ItemType Directory -Force -Path $releaseAssets | Out-Null
+
+          foreach ($arch in @("x64", "arm64")) {
+            $binDir = Join-Path $repoRoot "staging\$arch"
+
+            # Portable archive with portable.txt marker
+            $portableDir = Join-Path $repoRoot "portable-$arch"
+            Remove-Item -Recurse -Force $portableDir -ErrorAction SilentlyContinue
+            New-Item -ItemType Directory -Force -Path $portableDir | Out-Null
+            Copy-Item (Join-Path $binDir "nexrelay.exe") $portableDir
+            Copy-Item (Join-Path $binDir "nexrelay-desktop.exe") $portableDir
+            Copy-Item (Join-Path $repoRoot "installer\portable.txt") $portableDir
+            Copy-Item (Join-Path $repoRoot "installer\README-portable.txt") $portableDir
+            Copy-Item (Join-Path $repoRoot "README.md") $portableDir
+            Copy-Item (Join-Path $repoRoot "LICENSE") $portableDir
+
+            $zipPath = Join-Path $releaseAssets "nexrelay-windows-$arch-$env:TAG.zip"
+            Compress-Archive -Force -Path "$portableDir\*" -DestinationPath $zipPath
+
+            # Inno Setup installer (no portable.txt bundled)
+            $issPath = Join-Path $repoRoot "installer\nexrelay.iss"
+            & ISCC.exe `
+              "/DAppVersion=$env:VERSION" `
+              "/DTag=$env:TAG" `
+              "/DArch=$arch" `
+              "/DBinDir=$binDir" `
+              "/DRepoRoot=$repoRoot" `
+              "/DOutDir=$releaseAssets" `
+              $issPath
+            if ($LASTEXITCODE -ne 0) { throw "ISCC failed for $arch with exit code $LASTEXITCODE" }
+          }
+
+      - name: Generate SHA256SUMS.txt
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $releaseAssets = Join-Path (Get-Location).Path "release-assets"
+          $files = Get-ChildItem -Path $releaseAssets -File | Where-Object { $_.Name -ne "SHA256SUMS.txt" } | Sort-Object Name
+          $lines = foreach ($f in $files) {
+            $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $f.FullName).Hash.ToLowerInvariant()
+            "$hash  $($f.Name)"
+          }
+          $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+          [IO.File]::WriteAllText((Join-Path $releaseAssets "SHA256SUMS.txt"), (($lines -join "`n") + "`n"), $utf8NoBom)
+          Get-Content (Join-Path $releaseAssets "SHA256SUMS.txt")
+
+      - name: Installer smoke test (x64)
+        shell: pwsh
+        env:
+          TAG: ${{ needs.preflight.outputs.tag }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $setup = Join-Path (Get-Location).Path "release-assets\nexrelay-windows-x64-$env:TAG-setup.exe"
+          $installDir = Join-Path $env:RUNNER_TEMP "nexrelay-smoke-install"
+          Remove-Item -Recurse -Force $installDir -ErrorAction SilentlyContinue
+
+          $installProc = Start-Process -FilePath $setup -ArgumentList @(
+            "/VERYSILENT",
+            "/SUPPRESSMSGBOXES",
+            "/NORESTART",
+            "/CURRENTUSER",
+            "/DIR=$installDir"
+          ) -Wait -PassThru
+          if ($installProc.ExitCode -ne 0) {
+            throw "Installer failed with exit code $($installProc.ExitCode)"
+          }
+
+          if (!(Test-Path (Join-Path $installDir "nexrelay-desktop.exe"))) {
+            throw "Missing installed nexrelay-desktop.exe"
+          }
+          $cliExe = Join-Path $installDir "nexrelay.exe"
+          if (!(Test-Path $cliExe)) {
+            throw "Missing installed nexrelay.exe"
+          }
+          if (Test-Path (Join-Path $installDir "portable.txt")) {
+            throw "Installer unexpectedly bundled portable.txt"
+          }
+
+          & $cliExe --help
+          if ($LASTEXITCODE -ne 0) {
+            throw "Installed nexrelay.exe --help failed with exit code $LASTEXITCODE"
+          }
+
+          $uninstaller = Get-ChildItem -Path $installDir -Filter "unins*.exe" | Select-Object -First 1
+          if (!$uninstaller) {
+            throw "Missing uninstaller in $installDir"
+          }
+          $uninstallProc = Start-Process -FilePath $uninstaller.FullName -ArgumentList @(
+            "/VERYSILENT",
+            "/SUPPRESSMSGBOXES",
+            "/NORESTART"
+          ) -Wait -PassThru
+          if ($uninstallProc.ExitCode -ne 0) {
+            throw "Uninstaller failed with exit code $($uninstallProc.ExitCode)"
+          }
+
+          $deadline = (Get-Date).AddSeconds(30)
+          while ((Test-Path (Join-Path $installDir "nexrelay-desktop.exe")) -or (Test-Path $cliExe) -or (Test-Path $installDir)) {
+            if ((Get-Date) -gt $deadline) {
+              throw "Files or install directory remained after uninstall: $installDir"
+            }
+            Start-Sleep -Milliseconds 500
+          }
+          Write-Host "Installer smoke test passed: install, CLI invocation, and clean uninstall verified."
+
+      - name: Upload release bundle artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: nexrelay-release-bundle
+          path: release-assets/
+          retention-days: 14
+
+  publish:
+    name: Verify & Publish GitHub Release
+    needs: [preflight, package]
+    if: github.event_name == 'push' || needs.preflight.outputs.is_dry_run == 'false'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Download packaged release bundle
+        uses: actions/download-artifact@v8
+        with:
+          name: nexrelay-release-bundle
+          path: dist
+
+      - name: Assert exact asset set and checksums before upload
+        env:
+          TAG: ${{ needs.preflight.outputs.tag }}
+        run: |
+          set -euo pipefail
+          expected="$(printf '%s\n' \
+            "SHA256SUMS.txt" \
+            "nexrelay-android-${TAG}.apk" \
+            "nexrelay-windows-arm64-${TAG}-setup.exe" \
+            "nexrelay-windows-arm64-${TAG}.zip" \
+            "nexrelay-windows-x64-${TAG}-setup.exe" \
+            "nexrelay-windows-x64-${TAG}.zip" | sort)"
+          actual="$(find dist -maxdepth 1 -type f -printf '%f\n' | sort)"
+          if [ "$expected" != "$actual" ]; then
+            echo "::error::Asset mismatch. Expected:"
+            echo "$expected"
+            echo "Actual:"
+            echo "$actual"
+            exit 1
+          fi
+          (cd dist && sha256sum -c SHA256SUMS.txt)
+
+      - name: Build structured release notes
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.preflight.outputs.tag }}
+          VERSION: ${{ needs.preflight.outputs.version }}
+        run: |
+          set -euo pipefail
+          AUTO_NOTES="$(gh api "repos/${GITHUB_REPOSITORY}/releases/generate-notes" -f tag_name="${TAG}" --jq '.body' || true)"
+          export AUTO_NOTES
+          python3 - <<'PY'
+          import os, pathlib, textwrap
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          tag = os.environ["TAG"]
+          version = os.environ["VERSION"]
+          auto_notes = os.environ.get("AUTO_NOTES", "").strip()
+          base_dl = f"https://github.com/{repo}/releases/download/{tag}"
+
+          body = textwrap.dedent(f"""\
+          ## NexRelay {version}
+
+          **Secure, offline-first file and message transfer between Android and Windows over hotspot or local Wi-Fi — no cloud, no internet, no account.**
+
+          ### Which file do I download?
+
+          | Platform | Package | Download |
+          |----------|---------|----------|
+          | **Windows (64-bit x64)** | Per-user installer (Start menu, optional desktop shortcut, Settings > Apps uninstall) | [nexrelay-windows-x64-{tag}-setup.exe]({base_dl}/nexrelay-windows-x64-{tag}-setup.exe) |
+          | **Windows (64-bit x64)** | Portable archive (stores data in `./data` beside the executable) | [nexrelay-windows-x64-{tag}.zip]({base_dl}/nexrelay-windows-x64-{tag}.zip) |
+          | **Windows on ARM (ARM64)** | Per-user installer | [nexrelay-windows-arm64-{tag}-setup.exe]({base_dl}/nexrelay-windows-arm64-{tag}-setup.exe) |
+          | **Windows on ARM (ARM64)** | Portable archive | [nexrelay-windows-arm64-{tag}.zip]({base_dl}/nexrelay-windows-arm64-{tag}.zip) |
+          | **Android (arm64-v8a, Android 7.0+)** | Signed APK (SHA-256 cert verified in [docs/code-signing.md](https://github.com/{repo}/blob/{tag}/docs/code-signing.md)) | [nexrelay-android-{tag}.apk]({base_dl}/nexrelay-android-{tag}.apk) |
+          | **Checksums** | SHA-256 digests for all artifacts | [SHA256SUMS.txt]({base_dl}/SHA256SUMS.txt) |
+
+          ### Verify your download
+
+          **Windows (PowerShell):**
+          ```powershell
+          Get-FileHash nexrelay-windows-x64-{tag}-setup.exe -Algorithm SHA256
+          # Compare with SHA256SUMS.txt
+          ```
+
+          **Linux / macOS / Git Bash:**
+          ```bash
+          sha256sum -c SHA256SUMS.txt --ignore-missing
+          ```
+
+          ### Installation notes
+
+          - **Windows SmartScreen:** Release executables are not signed with a paid EV/OV Authenticode certificate yet. Windows SmartScreen may display *Windows protected your PC*; verify the SHA-256 checksum against `SHA256SUMS.txt`, then click **More info -> Run anyway**.
+          - **Android sideloading:** When installing the APK outside Google Play, allow installs from your browser/file manager under **Settings -> Install unknown apps**. All `v0.2.0+` builds are signed with NexRelay's pinned release key so future updates preserve app data.
+
+          ---
+          """).lstrip()
+          if auto_notes:
+              body = f"{body}\n{auto_notes}\n"
+          pathlib.Path("release-body.md").write_text(body, encoding="utf-8")
+          PY
+
+      - name: Create draft release with assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.preflight.outputs.tag }}
+          VERSION: ${{ needs.preflight.outputs.version }}
+        run: |
+          set -euo pipefail
+          gh release create "$TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --draft \
+            --title "NexRelay ${VERSION}" \
+            --notes-file release-body.md \
+            dist/*
+
+      - name: Download draft assets and verify checksums
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.preflight.outputs.tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p verify-download
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" -D verify-download --clobber
+          expected="$(printf '%s\n' \
+            "SHA256SUMS.txt" \
+            "nexrelay-android-${TAG}.apk" \
+            "nexrelay-windows-arm64-${TAG}-setup.exe" \
+            "nexrelay-windows-arm64-${TAG}.zip" \
+            "nexrelay-windows-x64-${TAG}-setup.exe" \
+            "nexrelay-windows-x64-${TAG}.zip" | sort)"
+          actual="$(find verify-download -maxdepth 1 -type f -printf '%f\n' | sort)"
+          if [ "$expected" != "$actual" ]; then
+            echo "::error::Draft release asset mismatch. Expected:"
+            echo "$expected"
+            echo "Actual:"
+            echo "$actual"
+            exit 1
+          fi
+          (cd verify-download && sha256sum -c SHA256SUMS.txt)
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: dist/*
+
+      - name: Publish release as Latest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.preflight.outputs.tag }}
+        run: |
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
