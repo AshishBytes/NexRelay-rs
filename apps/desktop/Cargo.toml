@@ -14,7 +14,7 @@ keyring = { version = "3.6", features = ["windows-native"] }
 nexrelay-protocol.workspace = true
 nexrelay-transfer.workspace = true
 qrcode = { version = "0.14", default-features = false }
-rfd = { version = "0.15", default-features = false }
+rfd = { version = "0.18", default-features = false }
 rusqlite = { version = "0.32", features = ["bundled"] }
 serde.workspace = true
 serde_json.workspace = true
