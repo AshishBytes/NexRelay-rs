@@ -1,0 +1,73 @@
+name: Bug Report
+description: Report a bug in NexRelay (Windows desktop, Android app, CLI, or transfer engine)
+title: "[Bug]: "
+labels: ["bug", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting an issue. Please do not include invitation QR strings, private keys, or sensitive file contents in public bug reports.
+  - type: dropdown
+    id: component
+    attributes:
+      label: Affected component
+      options:
+        - Windows Desktop (nexrelay-desktop)
+        - Android App (Kotlin / JNI)
+        - CLI (nexrelay)
+        - Transfer Engine / Protocol
+        - Build / Packaging / Documentation
+    validations:
+      required: true
+  - type: input
+    id: os_version
+    attributes:
+      label: Windows / Android OS version
+      description: Include Windows version (and x64/ARM64 architecture) and/or Android version and device model.
+      placeholder: "e.g., Windows 11 24H2 (x64) + OnePlus Nord Android 12"
+    validations:
+      required: true
+  - type: input
+    id: app_version
+    attributes:
+      label: App version or commit SHA
+      placeholder: "e.g., v0.1.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: connection_mode
+    attributes:
+      label: Connection mode
+      options:
+        - Local Wi-Fi
+        - Mobile Hotspot
+        - Loopback / CLI
+        - Not applicable
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Clear, numbered steps to trigger the issue.
+      placeholder: |
+        1. Open nexrelay-desktop on Windows and NexRelay Sender on Android
+        2. Share a file/screenshot via ...
+        3. Observe status ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected_actual
+    attributes:
+      label: Expected vs. actual behavior
+      placeholder: |
+        Expected: Item completes verification and displays Delivered after receiver confirmation.
+        Actual: Transfer stalls or displays Connection lost...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs or error output
+      description: Paste any terminal output, adb logcat, or UI error banner. Redact IPv4 addresses or personal filenames if preferred; never post invitation secrets.
+      render: text

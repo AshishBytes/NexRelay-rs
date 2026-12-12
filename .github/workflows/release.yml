@@ -10,8 +10,16 @@ permissions:
 
 jobs:
   build-windows:
-    name: Build Windows Executables
+    name: Build Windows (${{ matrix.arch }})
     runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            target: x86_64-pc-windows-msvc
+          - arch: arm64
+            target: aarch64-pc-windows-msvc
     steps:
       - uses: actions/checkout@v4
 
@@ -19,6 +27,18 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+          targets: ${{ matrix.target }}
+
+      - name: Ensure LLVM/Clang on PATH for ARM64 C/asm crates
+        if: matrix.arch == 'arm64'
+        shell: pwsh
+        run: |
+          if (Test-Path "C:\Program Files\LLVM\bin\clang.exe") {
+            echo "C:\Program Files\LLVM\bin" >> $env:GITHUB_PATH
+          } elseif (!(Get-Command clang -ErrorAction SilentlyContinue)) {
+            choco install llvm --no-progress
+            echo "C:\Program Files\LLVM\bin" >> $env:GITHUB_PATH
+          }
 
       - name: Cache Cargo
         uses: actions/cache@v4
@@ -27,37 +47,38 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-${{ matrix.arch }}-release-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ matrix.arch }}-release-cargo-
 
-      - name: Check formatting and lints
+      - name: Check formatting, lints, and tests (x64)
+        if: matrix.arch == 'x64'
         run: |
           cargo fmt --all -- --check
           cargo clippy --workspace --all-targets --locked -- -D warnings
+          cargo test --workspace --locked
 
-      - name: Run Tests
-        run: cargo test --locked --workspace
+      - name: Build CLI and Desktop executables
+        run: |
+          cargo build --locked --release --target ${{ matrix.target }} -p nexrelay
+          cargo build --locked --release --target ${{ matrix.target }} -p nexrelay-desktop
 
-      - name: Build CLI
-        run: cargo build --locked --release -p nexrelay
-
-      - name: Build Desktop App
-        run: cargo build --locked --release -p nexrelay-desktop
-
-      - name: Package Windows Binaries
+      - name: Package Windows bundle
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path release | Out-Null
-          Copy-Item target/release/nexrelay.exe release/nexrelay.exe
-          Copy-Item target/release/nexrelay-desktop.exe release/nexrelay-desktop.exe
-          Copy-Item README.md release/
-          Copy-Item LICENSE release/
-          Compress-Archive -Force -Path release/* -DestinationPath "nexrelay-windows-${{ github.ref_name }}.zip"
+          $binDir = "target/${{ matrix.target }}/release"
+          New-Item -ItemType Directory -Force -Path release-bundle | Out-Null
+          Copy-Item "$binDir/nexrelay.exe" release-bundle/nexrelay.exe
+          Copy-Item "$binDir/nexrelay-desktop.exe" release-bundle/nexrelay-desktop.exe
+          Copy-Item README.md release-bundle/
+          Copy-Item LICENSE release-bundle/
+          Compress-Archive -Force -Path release-bundle/* -DestinationPath "nexrelay-windows-${{ matrix.arch }}-${{ github.ref_name }}.zip"
 
-      - name: Upload Windows Artifacts
+      - name: Upload Windows artifact
         uses: actions/upload-artifact@v4
         with:
-          name: windows-binaries
-          path: nexrelay-windows-${{ github.ref_name }}.zip
+          name: windows-${{ matrix.arch }}
+          path: nexrelay-windows-${{ matrix.arch }}-${{ github.ref_name }}.zip
 
   build-android:
     name: Build Android APK
@@ -68,21 +89,21 @@ jobs:
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
-          distribution: 'temurin'
+          distribution: temurin
           java-version: '17'
 
-      - name: Install Rust
+      - name: Install Rust Android target
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android
 
-      - name: Setup Android SDK
+      - name: Setup Android SDK & NDK
         uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools platforms;android-35 build-tools;35.0.0 ndk;27.0.12077973
 
-      - name: Install Android Platform and NDK
-        run: |
-          sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;27.0.12077973"
-          echo "ANDROID_NDK_HOME=$ANDROID_SDK_ROOT/ndk/27.0.12077973" >> $GITHUB_ENV
+      - name: Configure Android NDK environment
+        run: echo "ANDROID_NDK_HOME=$ANDROID_SDK_ROOT/ndk/27.0.12077973" >> $GITHUB_ENV
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -96,9 +117,11 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-android-cargo-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-android-release-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-android-release-cargo-
 
-      - name: Build Android Native Library
+      - name: Build Android native library
         run: |
           export CC_aarch64_linux_android="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang"
           export AR_aarch64_linux_android="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar"
@@ -108,19 +131,19 @@ jobs:
       - name: Build Android APK
         run: gradle -p apps/android :app:assembleRelease
 
-      - name: Stage APK Artifact
+      - name: Stage APK artifact
         run: |
-          if [ -f apps/android/app/build/outputs/apk/release/app-release-unsigned.apk ]; then
-            cp apps/android/app/build/outputs/apk/release/app-release-unsigned.apk "nexrelay-sender-${{ github.ref_name }}.apk"
+          if [ -f apps/android/app/build/outputs/apk/release/app-release.apk ]; then
+            cp apps/android/app/build/outputs/apk/release/app-release.apk "nexrelay-android-${{ github.ref_name }}.apk"
           else
-            cp apps/android/app/build/outputs/apk/release/app-release.apk "nexrelay-sender-${{ github.ref_name }}.apk"
+            cp apps/android/app/build/outputs/apk/release/app-release-unsigned.apk "nexrelay-android-${{ github.ref_name }}.apk"
           fi
 
-      - name: Upload Android Artifacts
+      - name: Upload Android artifact
         uses: actions/upload-artifact@v4
         with:
           name: android-apk
-          path: nexrelay-sender-${{ github.ref_name }}.apk
+          path: nexrelay-android-${{ github.ref_name }}.apk
 
   create-release:
     name: Create GitHub Release
@@ -129,24 +152,27 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Download Windows Artifacts
+      - name: Download release artifacts
         uses: actions/download-artifact@v4
         with:
-          name: windows-binaries
+          path: release-assets
+          merge-multiple: true
 
-      - name: Download Android Artifacts
-        uses: actions/download-artifact@v4
-        with:
-          name: android-apk
+      - name: Generate SHA-256 checksums
+        working-directory: release-assets
+        run: |
+          sha256sum nexrelay-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
 
-      - name: Extract Version from Tag
+      - name: Extract version from tag
         id: get_version
         run: echo "VERSION=${GITHUB_REF#refs/tags/v}" >> $GITHUB_OUTPUT
 
-      - name: Create Release
+      - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           name: NexRelay ${{ steps.get_version.outputs.VERSION }}
+          generate_release_notes: true
           body: |
             ## NexRelay ${{ steps.get_version.outputs.VERSION }}
 
@@ -154,28 +180,14 @@ jobs:
 
             ### Downloads
 
-            - **Windows:** `nexrelay-windows-${{ github.ref_name }}.zip`
-              - Includes CLI (`nexrelay.exe`) and Desktop app (`nexrelay-desktop.exe`)
-
-            - **Android:** `nexrelay-sender-${{ github.ref_name }}.apk`
-              - Install on Android 7.0+ (API 24+)
-              - Requires camera permission for QR scanning
-
-            ### Getting Started
-
-            1. Run `nexrelay-desktop.exe` on Windows and install the APK on Android
-            2. Click **Add device** on both devices, enter the PC's local IPv4 address, and scan the QR code
-            3. Confirm pairing on Android and approve the phone in Windows Inbox
-            4. Share files, links, or notes over local Wi-Fi or hotspot
-
-            ### Documentation
-
-            - [README](README.md) - Usage and build instructions
-            - [Architecture](docs/architecture.md) - Design decisions
-            - [Protocol](docs/protocol.md) - Wire protocol specification
-            - [Security](SECURITY.md) - Threat model and best practices
+            - **Windows (x64):** `nexrelay-windows-x64-${{ github.ref_name }}.zip` (`nexrelay-desktop.exe` and `nexrelay.exe`)
+            - **Windows (ARM64):** `nexrelay-windows-arm64-${{ github.ref_name }}.zip` (`nexrelay-desktop.exe` and `nexrelay.exe`)
+            - **Android (arm64-v8a):** `nexrelay-android-${{ github.ref_name }}.apk` (Android 7.0+ / API 24+)
+            - **Checksums:** `SHA256SUMS.txt`
           files: |
-            nexrelay-windows-${{ github.ref_name }}.zip
-            nexrelay-sender-${{ github.ref_name }}.apk
+            release-assets/nexrelay-windows-x64-${{ github.ref_name }}.zip
+            release-assets/nexrelay-windows-arm64-${{ github.ref_name }}.zip
+            release-assets/nexrelay-android-${{ github.ref_name }}.apk
+            release-assets/SHA256SUMS.txt
           draft: false
           prerelease: false

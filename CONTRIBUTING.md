@@ -1,164 +1,119 @@
 # Contributing to NexRelay
 
-Thank you for your interest in contributing to NexRelay! This document provides guidelines for contributing to the project.
+Thank you for contributing to NexRelay. NexRelay moves files, screenshots, links, notes, and opt-in clipboard items directly between nearby devices over local Wi-Fi or hotspot without accounts, DNS, internet access, or cloud relays.
 
-## Getting Started
+Please review our [Code of Conduct](CODE_OF_CONDUCT.md) and [Security Policy](SECURITY.md) before participating.
 
-1. **Fork the repository** and clone your fork
-2. **Set up your development environment** following the [README build instructions](README.md#building-from-source)
-3. **Create a new branch** for your feature or bug fix
+---
 
-## Development Workflow
+## Development Setup
 
-### Before Submitting a Pull Request
+### Prerequisites
 
-All contributions must pass the following checks:
+- **Rust toolchain (stable, Edition 2024):** Install via [rustup](https://rustup.rs/) with `rustfmt` and `clippy`:
+  ```powershell
+  rustup component add rustfmt clippy
+  ```
+- **Windows builds (MSVC recommended):** Visual Studio 2022 Build Tools with the Desktop Development with C++ workload and Windows SDK. For Windows ARM64 cross-compilation (`aarch64-pc-windows-msvc`), also include MSVC ARM64 build tools and Clang/LLVM (`clang` is required by `ring`).
+- **Android builds:**
+  - Android Rust target: `rustup target add aarch64-linux-android`
+  - Android NDK 27+ (or 30.0.16248370)
+  - JDK 17
+  - Gradle 8.7+
+  - Android SDK Platform 35 and Build Tools 35.0.0
+
+### Workspace Layout
+
+```text
+NexRelay/
+├── crates/
+│   ├── protocol/      Wire constants, versioning, and invitation parsing
+│   └── transfer/      Session policy, QUIC/mTLS transport, and streaming file I/O
+├── apps/
+│   ├── cli/           Command-line sender/receiver (nexrelay)
+│   ├── desktop/       Windows GUI adapter (nexrelay-desktop, egui/eframe + wgpu)
+│   └── android/
+│       ├── native/    Rust JNI bindings (nexrelay-android)
+│       └── app/       Android Kotlin app, Share intents, SAF grants, QR scanner
+├── docs/              Architecture, wire protocol, hotspot test procedure, roadmap
+└── scripts/           Android NDK cross-compile and hotspot test automation
+```
+
+See [AGENTS.md](AGENTS.md) for strict crate boundary rules.
+
+---
+
+## Required Local Checks
+
+Every pull request targeting `main` must pass all formatting, lint, test, and build checks locally before review:
+
+### 1. Rust Formatting, Linting, and Tests
 
 ```powershell
-# 1. Format check
+# Format check
 cargo fmt --all -- --check
 
-# 2. Lint check (no warnings allowed)
+# Clippy lints (warnings are denied)
 cargo clippy --workspace --all-targets --locked -- -D warnings
 
-# 3. Run all tests
+# Workspace unit and integration tests
 cargo test --workspace --locked
 
-# 4. Build release binaries
+# Windows release binaries
 cargo build --locked --release -p nexrelay
 cargo build --locked --release -p nexrelay-desktop
 ```
 
-### Code Style
+### 2. Android NDK & APK Build (when touching protocol, transfer, JNI, or Android UI)
 
-- Follow Rust standard naming conventions
-- Keep functions focused and testable
-- Document public APIs with doc comments
-- Write tests for new functionality
-- Keep security constraints in mind (see [AGENTS.md](AGENTS.md))
+```powershell
+# Cross-compile Rust JNI library for arm64-v8a (API 24+)
+.\scripts\build-android.ps1 -Ndk C:\Android\Sdk\ndk\27.0.12077973
 
-### Commit Messages
-
-- Use clear, descriptive commit messages
-- Reference issue numbers when applicable
-- Use present tense ("Add feature" not "Added feature")
-
-Example:
-```
-Add QR code expiration warning
-
-- Display countdown timer in UI
-- Show warning at 1 minute remaining
-- Closes #123
+# Assemble Android APK
+$env:ANDROID_HOME = "C:\Android\Sdk"
+$env:ANDROID_NDK_HOME = "C:\Android\Sdk\ndk\27.0.12077973"
+$env:JAVA_HOME = "C:\Program Files\Java\jdk-17"
+gradle -p apps/android :app:assembleDebug
 ```
 
-## Project Structure
+### 3. CLI Loopback & Physical Hotspot Verification
 
-```
-NexRelay/
-├── crates/
-│   ├── protocol/     # Wire protocol, invitation format
-│   └── transfer/     # QUIC+TLS engine, file streaming
-├── apps/
-│   ├── cli/          # Command-line interface
-│   ├── desktop/      # Windows GUI (egui)
-│   └── android/      # Android app and JNI bindings
-├── docs/             # Architecture and protocol documentation
-└── scripts/          # Build and test automation
-```
+For changes affecting the protocol or transfer state machine, run the CLI loopback check and (when modifying transport/pairing flows) follow [docs/hotspot-test.md](docs/hotspot-test.md) and [docs/trusted-sharing.md](docs/trusted-sharing.md).
 
-## Security-Sensitive Changes
+---
 
-Changes affecting security (authentication, encryption, file handling) require extra scrutiny:
+## Coding & Security Guidelines
 
-- **Never log** invitation secrets, private keys, or file contents
-- **Authenticate before sending** - sender must prove possession of invitation
-- **Authorize before receiving** - receiver must validate credentials
-- **Stream with bounded memory** - no loading entire files into RAM
-- **Verify before publishing** - check SHA-256 before moving to final destination
-- **Use constant-time comparisons** for secret validation
+- **Preserve offline-first operation:** Never introduce cloud relays, DNS lookups, account systems, or telemetry.
+- **Keep crate boundaries clean:** Put wire constants in `crates/protocol`, transport/file I/O in `crates/transfer`, CLI interaction in `apps/cli`, Windows UI/storage in `apps/desktop`, and Android Kotlin/JNI in `apps/android`.
+- **Enforce transfer safety invariants:**
+  - Authenticate peers before sharing credentials or sensitive payloads.
+  - Stream payloads with bounded memory (`store_file_with` / `send_body_with`).
+  - Verify complete frames and SHA-256 digests before publishing payloads.
+  - Publish with no-clobber destination semantics; remote fields must never pick local paths.
+  - Never log invitation secrets, private keys, certificates, or user file contents.
+- **Avoid GPL implementation code:** External references such as `ytm-rs` are architectural context only; write original code and assets.
+- **Record protocol changes:** Coordinate incompatible wire changes cleanly across `crates/protocol`, `ALPN`, and [docs/protocol.md](docs/protocol.md).
 
-Refer to [AGENTS.md](AGENTS.md) for the complete security policy.
+---
 
-## Testing
+## Pull Request Guidelines
 
-### Unit Tests
+1. Branch from `main` using a descriptive branch name (e.g., `fix/clipboard-timeout` or `feat/retry-failed-transfers`).
+2. Keep pull requests focused on a single coherent change.
+3. Update relevant documentation (`README.md`, `docs/`, or `CHANGELOG.md`) when user-facing behavior or workflows change.
+4. Ensure all CI checks in `.github/workflows/ci.yml` pass and complete the pull request checklist.
+5. Use clear, imperative commit messages (e.g., `Add retry support for interrupted transfers`).
 
-Write unit tests for new functionality:
+---
 
-```rust
-#[cfg(test)]
-mod tests {
-    use super::*;
+## Reporting Issues & Asking Questions
 
-    #[test]
-    fn test_feature_name() {
-        // Test implementation
-    }
-}
-```
-
-### Integration Tests
-
-For cross-platform features, test on both Windows and Android:
-
-1. **CLI loopback test** (automated)
-2. **Physical device test** using `scripts/run-hotspot-test.ps1`
-3. **Desktop app QR flow** (manual verification)
-
-## Pull Request Process
-
-1. **Update documentation** if you're changing user-facing behavior
-2. **Add tests** for new features
-3. **Run all checks** locally before pushing
-4. **Create a pull request** with a clear description of changes
-5. **Respond to review feedback** promptly
-
-### PR Description Template
-
-```markdown
-## What does this PR do?
-Brief description of the change
-
-## Why is this needed?
-Explanation of the problem being solved
-
-## How was it tested?
-- [ ] Unit tests added/updated
-- [ ] Integration tests run
-- [ ] Manual testing on Windows
-- [ ] Manual testing on Android (if applicable)
-
-## Related Issues
-Closes #XX
-```
-
-## Reporting Bugs
-
-Use GitHub Issues to report bugs. Include:
-
-- **Description:** Clear description of the bug
-- **Steps to reproduce:** Exact steps to trigger the issue
-- **Expected behavior:** What should happen
-- **Actual behavior:** What actually happens
-- **Environment:** OS version, Rust version, Android API level (if applicable)
-- **Logs:** Relevant error messages (redact any secrets)
-
-## Feature Requests
-
-We welcome feature ideas! Open an issue with:
-
-- **Use case:** Why is this feature needed?
-- **Proposed solution:** How should it work?
-- **Alternatives:** Other solutions you considered
-- **Impact:** Which platforms/components would this affect?
-
-## Questions?
-
-- **Documentation:** Check [docs/](docs/) for architecture and protocol details
-- **Build issues:** See [README.md](README.md) build instructions
-- **Security:** See [SECURITY.md](SECURITY.md) for the threat model
+- **Bugs & Feature Requests:** Open an issue using the structured forms under GitHub Issues. Redact any IPv4 addresses or private identifiers if desired, and never attach invitation QR strings or secret keys.
+- **General Questions & Design Ideas:** Start a thread in [GitHub Discussions](https://github.com/AshishBytes/NexRelay-rs/discussions).
+- **Security Vulnerabilities:** Do not file public issues; follow [SECURITY.md](SECURITY.md).
 
 ## License
 
-By contributing to NexRelay, you agree that your contributions will be licensed under the [MIT License](LICENSE).
+By contributing to NexRelay, you agree that your contributions are licensed under the [MIT License](LICENSE).

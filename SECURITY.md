@@ -2,146 +2,77 @@
 
 ## Threat Model
 
-NexRelay is designed for **offline, peer-to-peer file transfer between trusted nearby devices**. The security model assumes:
+NexRelay is built for **offline, peer-to-peer transfer between nearby trusted devices** over local Wi-Fi or a phone hotspot without cloud relays, DNS, accounts, or public PKI.
 
-### In Scope
+### In Scope (Security Guarantees)
 
-- **Confidentiality:** Files are encrypted in transit using TLS 1.3
-- **Integrity:** SHA-256 verification prevents corruption or tampering
-- **Authentication:** 256-bit invitation secret proves sender possession
-- **Authorization:** Receiver validates credentials before accepting files
-- **Non-repudiation:** Receipt confirms successful storage
+- **Confidentiality:** All QUIC transport streams use TLS 1.3 with mutual authentication (`rustls` backed by `ring`).
+- **Out-of-Band Enrollment:** Initial pairing uses an out-of-band QR invitation containing a short-lived peer credential, address, and 256-bit invitation secret, followed by explicit approval on both Windows and Android.
+- **Persistent Trust:** After approval, each device stores only its own private identity and the approved peer certificate in platform-protected storage (Windows Credential Manager via `keyring` on desktop; Android Keystore AES-GCM key wrapping on Android), keeping secrets out of SQLite databases.
+- **Integrity:** File payloads carry 64-bit bounds checks and trailing SHA-256 digests verified before temporary files are committed.
+- **Destination & Path Safety:** Remote peer fields never control local filesystem paths; received files are committed to unique local paths using no-clobber semantics.
+- **Confirmed Receipts:** Outgoing items transition to `Delivered` only after the receiver stores and verifies the complete payload and returns the `RECEIVED` receipt.
+- **Opt-In Clipboard:** Shared clipboard synchronization is off by default; manual sharing uses explicit user review before sending.
+- **Granular Android Folder Access:** Windows folder browsing on Android is scoped strictly to Storage Access Framework trees explicitly granted by the user and can be revoked at any time.
 
 ### Out of Scope
 
-- **Device compromise:** If either device is compromised, the attacker can access transferred files
-- **Physical security:** Invitation QR codes displayed on-screen can be photographed
-- **Network attacks on hotspot infrastructure:** We assume the Wi-Fi hotspot itself is not malicious
-- **Post-transfer file security:** Files are stored unencrypted after transfer
-- **Denial of service:** An attacker on the local network can disrupt transfers
+- **Compromised endpoints:** Malware or physical compromise on an already-paired PC or phone can access stored files or credentials on that device.
+- **QR observation:** Someone who photographs or captures an active pairing QR code and races the approval prompt before expiration (5 minutes) would still trigger the explicit approval prompt on the PC, which the user must verify.
+- **Local network denial-of-service:** An active attacker on the same Wi-Fi LAN can drop or disrupt UDP packets on ports `5353` (mDNS hints) or `46271`/`46272` (QUIC).
+- **At-rest file encryption after receipt:** Once delivered and confirmed, files are stored as ordinary local files controlled by OS permissions.
 
-### Design Decisions
-
-1. **Ephemeral credentials:** Each invitation is single-use and expires after 5 minutes
-2. **No PKI:** Uses self-signed certificates bootstrapped through the out-of-band invitation
-3. **No persistent identity:** M1 uses per-session credentials; persistent pairing comes in M3
-4. **Explicit destination:** Receiver chooses file location; sender cannot specify paths
-5. **No-clobber semantics:** Existing files are never overwritten
+---
 
 ## Supported Versions
 
-| Version | Supported          |
-| ------- | ------------------ |
-| 0.1.x   | :white_check_mark: |
+| Version | Status | Notes |
+| --- | --- | --- |
+| `0.1.x` | Supported | Active release branch (`main` and `v0.1.x` tags) |
+| `< 0.1.0` | Unsupported | Pre-release development builds |
+
+---
 
 ## Reporting a Vulnerability
 
-**Please do not report security vulnerabilities through public GitHub issues.**
+**Do not open public GitHub issues for security vulnerabilities.**
 
-Instead, please report them via email to:
+Please report suspected vulnerabilities privately using either method:
 
-**security@[your-domain].com** (or **your-github-username@users.noreply.github.com**)
-
-You should receive a response within 48 hours. If for some reason you do not, please follow up via GitHub to ensure we received your original message.
+1. **GitHub Private Vulnerability Reporting (Preferred):** [Open a Private Security Advisory](https://github.com/AshishBytes/NexRelay-rs/security/advisories/new).
+2. **Maintainer Contact:** Contact Ashish Singh via GitHub (`@AshishBytes`, `75130408+AshishBytes@users.noreply.github.com`) with `[NexRelay Security]` in the subject line.
 
 ### What to Include
 
-Please include the following information:
+- Vulnerability category (authentication bypass, path traversal, digest/receipt bypass, memory exhaustion, local secret exposure, etc.)
+- Affected crate, adapter, or platform (`crates/protocol`, `crates/transfer`, `apps/cli`, `apps/desktop`, `apps/android`)
+- Reproduction steps or proof of concept
+- Assessed impact and suggested mitigation (if available)
 
-- **Type of vulnerability** (e.g., authentication bypass, information disclosure, denial of service)
-- **Affected component** (protocol, transfer engine, CLI, desktop app, Android app)
-- **Impact:** What can an attacker do?
-- **Attack scenario:** Step-by-step reproduction
-- **Proof of concept:** Code or commands demonstrating the issue (if applicable)
-- **Suggested fix:** If you have ideas for how to fix it
+### Disclosure Process & Response Timeline
 
-### What to Expect
+1. **Acknowledgment:** Within **48 hours** of receipt.
+2. **Triage & Reproduction:** Within **5 business days**, including severity assessment across QUIC/mTLS/filesystem boundaries.
+3. **Patch & Verification:** Fix developed, regression-tested (`cargo test --workspace --locked`), and prepared for advisory coordination.
+4. **Coordinated Disclosure:** Advisory and release tag published together; reporter credited unless anonymity is requested.
 
-1. **Acknowledgment:** We'll confirm receipt within 48 hours
-2. **Investigation:** We'll investigate and assess severity
-3. **Fix:** We'll develop and test a fix
-4. **Disclosure:** We'll coordinate disclosure timing with you
-5. **Credit:** We'll credit you in release notes (unless you prefer to remain anonymous)
+---
 
-## Security Best Practices for Users
+## Cryptographic & Transport Details
 
-### Setting Up Transfers
+| Parameter | Configuration |
+| --- | --- |
+| **Transport** | QUIC over UDP (`quinn`), ports `46271` (M1 CLI) / `46272` (trusted peer daemon), mDNS hints on UDP `5353` |
+| **TLS Version** | TLS 1.3 only (`rustls`) with `ring` cryptographic provider |
+| **ALPN Identifiers** | Separate ALPN tokens for pairing vs. trusted file/message sharing (defined in `crates/protocol`) |
+| **Device Identity** | Self-signed ECDSA certificates pinned during pairing; peer certificates verified via custom mutual-TLS verifiers |
+| **Secrets & Digests** | 256-bit invitation secrets from `ring::rand::SystemRandom`; constant-time secret comparison; SHA-256 stream digests |
 
-1. **Enable hotspot mode offline:** Disable mobile data before starting
-2. **Verify QR codes:** Ensure the QR code is from your own device
-3. **Use unique invitations:** Generate a fresh QR code for each transfer
-4. **Monitor transfers:** Check that the sender IP matches your phone
-5. **Verify hashes:** Compare SHA-256 hashes on both devices
+## Security Hardening Rules for Contributors
 
-### After Transfer
+Contributors modifying networking or storage code must follow [AGENTS.md](AGENTS.md):
 
-1. **Delete invitations:** Invitation files (`*.invite`) are automatically removed after use
-2. **Check file integrity:** Verify the transferred file is complete and uncorrupted
-3. **Secure sensitive files:** Apply appropriate permissions or encryption to received files
-
-### What Not to Do
-
-- ❌ Don't share invitation QR codes publicly (they contain the secret)
-- ❌ Don't reuse expired invitations
-- ❌ Don't transfer over untrusted Wi-Fi networks
-- ❌ Don't leave QR codes displayed for extended periods
-
-## Known Limitations
-
-### Current (M1) Limitations
-
-1. **No persistent pairing:** Each transfer requires a fresh QR code
-2. **No sender verification:** Receiver trusts anyone with the invitation
-3. **No revocation:** Cannot cancel an invitation once created (it expires after 5 minutes)
-4. **Limited to IPv4:** No IPv6 support
-5. **Single-file transfers:** No folders or multiple file selection (yet)
-
-### Planned Security Improvements (M2-M5)
-
-- **M2:** QR scanning with explicit pairing confirmation
-- **M3:** Persistent device identity using keyring/keystore
-- **M3:** Revocation of trusted devices
-- **M3:** mDNS discovery with authentication
-- **M5:** Optional clipboard sharing with explicit consent
-
-## Security Verification
-
-The M1 acceptance tests verify:
-
-- ✅ **Authentication:** Invalid credentials are rejected
-- ✅ **Integrity:** SHA-256 hashes match on both sides
-- ✅ **Non-clobbering:** Existing files are not overwritten
-- ✅ **Offline operation:** Transfers work without internet access
-- ✅ **Receipt confirmation:** Both sides confirm successful storage
-
-See `docs/roadmap.md` for detailed test results.
-
-## Cryptographic Details
-
-### TLS Configuration
-
-- **Version:** TLS 1.3 only
-- **Cipher suites:** Default rustls selection (strong ciphers only)
-- **Certificate:** Ephemeral ECDSA, generated per session
-- **Trust anchor:** Receiver's certificate is delivered in invitation
-- **ALPN:** `nexrelay/file/1`
-
-### Key Material
-
-- **Invitation secret:** 32 random bytes from platform RNG (ring library)
-- **Certificate:** Self-signed ECDSA
-- **Private key:** Ephemeral, never written to disk in M1
-
-### QUIC Transport
-
-- **Library:** Quinn (Rust QUIC implementation)
-- **UDP:** Port 46271 (configurable)
-- **Connection:** Single bidirectional stream per transfer
-- **Reliability:** QUIC handles retransmission and ordering
-
-## References
-
-- [Wire Protocol Specification](docs/protocol.md)
-- [Architecture Decisions](docs/architecture.md)
-- [Implementation Roadmap](docs/roadmap.md)
-- [Contributor Security Guidelines](AGENTS.md)
+- Authenticate the peer before exchanging secrets or payloads.
+- Reject oversized frames/payloads cleanly (`MAX_FILE_SIZE`, `FRAME_LIMIT`, `CLIPBOARD_LIMIT`) and clean up temporary staging files on failure or cancellation.
+- Never trust remote filenames as local paths; sanitize filenames (`sanitize_local_filename`) and allocate non-clobbering destinations.
+- Keep private keys, invitation payloads, and transferred contents out of logs and error banners.

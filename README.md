@@ -8,13 +8,13 @@
 
 Share files, screenshots, notes, links, and clipboard items directly between your phone and PC—no cloud, no internet, and no account required.
 
-[![Platforms](https://img.shields.io/badge/platform-Android%20%7C%20Windows-blue.svg)](https://github.com/AshishBytes/NexRelay-rs)
-[![Language](https://img.shields.io/badge/language-Rust-orange.svg)](https://www.rust-lang.org/)
-[![Protocol](https://img.shields.io/badge/protocol-QUIC%20%2B%20TLS%201.3-green.svg)](docs/protocol.md)
-[![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Release](https://img.shields.io/github/v/release/AshishBytes/NexRelay-rs?include_prereleases)](https://github.com/AshishBytes/NexRelay-rs/releases)
+[![Downloads](https://img.shields.io/github/downloads/AshishBytes/NexRelay-rs/total)](https://github.com/AshishBytes/NexRelay-rs/releases)
+[![CI](https://github.com/AshishBytes/NexRelay-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/AshishBytes/NexRelay-rs/actions/workflows/ci.yml)
+[![Platforms](https://img.shields.io/badge/platform-Android%20%7C%20Windows-blue.svg)](https://github.com/AshishBytes/NexRelay-rs)
+[![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-[Features](#features) · [Usage](#usage) · [Building from source](#building-from-source) · [Architecture](#architecture)
+[Features](#features) · [Installation](#installation) · [Usage](#usage) · [Building from source](#building-from-source) · [Architecture](#architecture)
 
 ![NexRelay Windows Inbox and Android Share](docs/assets/hero.png)
 
@@ -30,7 +30,7 @@ Traditional sharing uploads your data to third-party servers, waits for sync, an
 
 ### The Problem
 
-- **Cloud dependency:** Files pass through remote Upload, Sync, and Download steps
+- **Cloud dependency:** Files pass through remote upload, sync, and download steps
 - **Privacy exposure:** Third-party servers see metadata or payloads
 - **Internet requirement:** Local transfers stall when offline or on a restricted LAN
 - **Account overhead:** Requires logins, quotas, or file-size limits
@@ -61,6 +61,7 @@ Traditional sharing uploads your data to third-party servers, waits for sync, an
 
 - [Why NexRelay](#why-nexrelay)
 - [Features](#features)
+- [Installation](#installation)
 - [Usage](#usage)
 - [Building from source](#building-from-source)
 - [Architecture](#architecture)
@@ -85,9 +86,20 @@ Traditional sharing uploads your data to third-party servers, waits for sync, an
 
 ### Platform support
 
-- **Windows:** Native desktop GUI (`nexrelay-desktop`) built with `egui` and `wgpu`, drag-and-drop staging, file/folder picker, and local SQLite inbox history.
+- **Windows:** Native desktop GUI (`nexrelay-desktop`) built with `egui` and `wgpu`, drag-and-drop staging, file/folder picker, and local SQLite inbox history. Supports Windows x64 and ARM64.
 - **Android:** Native Android app (Kotlin + JNI Rust engine, Android 7.0+ / API 24+) supporting the system picker, Share menu intents, and QR scanner.
 - **CLI Tools:** Cross-platform command-line sender and receiver (`nexrelay`) for headless workflows and loopback testing.
+
+---
+
+## Installation
+
+Prebuilt binaries are published on the [GitHub Releases](https://github.com/AshishBytes/NexRelay-rs/releases) page:
+
+- **Windows (x64):** Download `nexrelay-windows-x64-<version>.zip` and extract `nexrelay-desktop.exe` and `nexrelay.exe`.
+- **Windows (ARM64):** Download `nexrelay-windows-arm64-<version>.zip` and extract `nexrelay-desktop.exe` and `nexrelay.exe`.
+- **Android (arm64-v8a):** Download `nexrelay-android-<version>.apk` (Android 7.0+ / API 24+) and install on your device.
+- **Checksums:** Verify downloaded archives against `SHA256SUMS.txt` attached to each release.
 
 ---
 
@@ -179,7 +191,7 @@ Get-FileHash README.md,received.txt
 
 ### Project structure
 
-```
+```text
 NexRelay/
 ├── crates/
 │   ├── protocol/      Wire format, invitation structure, frame constants
@@ -200,7 +212,7 @@ NexRelay/
 
 ### Core technologies
 
-- **Language:** Rust (edition 2024, stable)
+- **Language:** Rust (Edition 2024, stable)
 - **Transport:** [Quinn](https://github.com/quinn-rs/quinn) (QUIC) + [rustls](https://github.com/rustls/rustls) (TLS 1.3)
 - **Desktop UI:** [egui](https://github.com/emilk/egui) + `eframe`
 - **Mobile:** Android SDK + JNI bindings
@@ -216,7 +228,7 @@ NexRelay/
 | **Authorization** | Receiver validates credentials before accepting payloads |
 | **Non-repudiation** | Explicit storage receipt before marking Delivered |
 
-See [SECURITY.md](SECURITY.md) for the threat model and vulnerability reporting guidelines.
+See [SECURITY.md](SECURITY.md) for the full threat model and private vulnerability reporting instructions.
 
 ---
 
@@ -231,8 +243,10 @@ See [SECURITY.md](SECURITY.md) for the threat model and vulnerability reporting 
 
 - **[Architecture](docs/architecture.md)** - Platform boundaries, trust model, and storage decisions
 - **[Protocol Specification](docs/protocol.md)** - Wire format, handshake, framing, and receipts
+- **[Trusted Sharing](docs/trusted-sharing.md)** - Persistent mTLS pairing and Share sheet verification
 - **[Roadmap](docs/roadmap.md)** - Milestone progress and test results
 - **[Contributing](CONTRIBUTING.md)** - Development workflow and guidelines
+- **[Code of Conduct](CODE_OF_CONDUCT.md)** - Community standards
 - **[Security Policy](SECURITY.md)** - Threat model and vulnerability reporting
 
 ---
@@ -253,10 +267,10 @@ See [docs/roadmap.md](docs/roadmap.md) for verification logs and device check re
 
 ## Contributing
 
-Contributions are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request.
+Contributions are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) and our [Code of Conduct](CODE_OF_CONDUCT.md) before opening a pull request.
 
 ```powershell
-git clone https://github.com/YourUsername/NexRelay-rs.git
+git clone https://github.com/AshishBytes/NexRelay-rs.git
 cd NexRelay-rs
 cargo test --workspace --locked
 cargo clippy --workspace --all-targets --locked -- -D warnings
