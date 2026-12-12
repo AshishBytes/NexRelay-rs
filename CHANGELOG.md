@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-12
+
 ### Added
 - **Persistent Trusted Sharing (`M3`):** One-time QR pairing (`nexrelay/pair/1`) followed by mutual-TLS reconnection (`nexrelay/share/1`) using Windows Credential Manager and Android Keystore AES-GCM storage.
 - **Unified Device Workspace:** Searchable two-way timeline across Windows and Android showing direction (`Received` / `Sent`), attachment composer, inline link/note sending, and verified `Delivered` receipts.
@@ -91,6 +93,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Version History
 
+- **0.2.0** (2026-12-12): Trusted sharing workspace, portable mode, Windows installers, signed Android APK, and release automation
 - **0.1.0** (2026-12-09): M1 Complete - Secure hotspot transfer with CLI tools
 - **0.0.0** (2026-12-01): Foundation - Rust workspace and build infrastructure
 

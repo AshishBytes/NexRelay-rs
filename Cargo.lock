@@ -1319,7 +1319,7 @@ dependencies = [
 
 [[package]]
 name = "nexrelay"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "nexrelay-protocol",
@@ -1332,7 +1332,7 @@ dependencies = [
 
 [[package]]
 name = "nexrelay-android"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "jni 0.21.1",
@@ -1344,7 +1344,7 @@ dependencies = [
 
 [[package]]
 name = "nexrelay-desktop"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "arboard",
@@ -1367,7 +1367,7 @@ dependencies = [
 
 [[package]]
 name = "nexrelay-protocol"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "serde",
@@ -1376,7 +1376,7 @@ dependencies = [
 
 [[package]]
 name = "nexrelay-transfer"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "mdns-sd",
