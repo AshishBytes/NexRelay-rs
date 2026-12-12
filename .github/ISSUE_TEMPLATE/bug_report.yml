@@ -1,7 +1,7 @@
 name: Bug Report
 description: Report a bug in NexRelay (Windows desktop, Android app, CLI, or transfer engine)
 title: "[Bug]: "
-labels: ["bug", "triage"]
+labels: ["bug"]
 body:
   - type: markdown
     attributes:
