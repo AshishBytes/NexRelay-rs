@@ -75,7 +75,7 @@ jobs:
           Compress-Archive -Force -Path release-bundle/* -DestinationPath "nexrelay-windows-${{ matrix.arch }}-${{ github.ref_name }}.zip"
 
       - name: Upload Windows artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: windows-${{ matrix.arch }}
           path: nexrelay-windows-${{ matrix.arch }}-${{ github.ref_name }}.zip
@@ -140,7 +140,7 @@ jobs:
           fi
 
       - name: Upload Android artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: android-apk
           path: nexrelay-android-${{ github.ref_name }}.apk
