@@ -7,14 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Added (M2)
-- Windows desktop GUI app with egui
-- QR code receive screen
-- File destination picker
+### Added
+- **Persistent Trusted Sharing (`M3`):** One-time QR pairing (`nexrelay/pair/1`) followed by mutual-TLS reconnection (`nexrelay/share/1`) using Windows Credential Manager and Android Keystore AES-GCM storage.
+- **Unified Device Workspace:** Searchable two-way timeline across Windows and Android showing direction (`Received` / `Sent`), attachment composer, inline link/note sending, and verified `Delivered` receipts.
+- **Clipboard & Phone Folder Browsing:** Manual **Send clipboard** review flow plus Storage Access Framework folder grants on Android for browsing and pulling files from Windows.
+- **Download Handoff & Folder Sync Config:** `DownloadHandoff` URL transfer and local sync pair configuration persistence (`M4` automatic background tree sync pending).
+- **Windows Installers & Portable Mode:** Per-user Inno Setup installers (`nexrelay-windows-x64-<tag>-setup.exe`, `-arm64-<tag>-setup.exe`), `portable.txt` marker routing data to `./data` in portable `.zip` archives, and `assets/nexrelay.ico`.
+- **Signed Android Releases & Provenance:** Release APKs signed with `zipalign` + `apksigner`, `docs/code-signing.md`, `SHA256SUMS.txt` verification, and GitHub SLSA build provenance attestations.
+- **Documentation & Automation:** GitHub Pages landing site (`site/index.html` + `pages.yml`), PR path labeler (`pr-labels.yml`), categorized release notes (`.github/release.yml`), and Markdown link checker (`scripts/check-links.ps1`).
 
-### In Progress
-- Android document picker integration
-- Full end-to-end QR workflow testing
+### Changed
+- Aligned Android `versionName` formatting (`0.1.0`) and release asset naming (`v`-prefixed tags) across documentation and workflows.
+- Tightened `.github/dependabot.yml` with grouped updates and compatibility ignore constraints for Gradle `8.7` and breaking `0.x` Rust crates.
 
 ## [0.1.0] - 2026-12-09
 

@@ -35,8 +35,10 @@ NexRelay/
 │   └── android/
 │       ├── native/    Rust JNI bindings (nexrelay-android)
 │       └── app/       Android Kotlin app, Share intents, SAF grants, QR scanner
-├── docs/              Architecture, wire protocol, hotspot test procedure, roadmap
-└── scripts/           Android NDK cross-compile and hotspot test automation
+├── docs/              Architecture, code signing, wire protocol, hotspot test procedure, roadmap
+├── installer/         Windows Inno Setup installer script (`nexrelay.iss`) and portable markers
+├── site/              GitHub Pages landing website (`index.html`)
+└── scripts/           Android NDK cross-compile, link checker, and hotspot test automation
 ```
 
 See [AGENTS.md](AGENTS.md) for strict crate boundary rules.
@@ -58,6 +60,9 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 
 # Workspace unit and integration tests
 cargo test --workspace --locked
+
+# Markdown relative links and images check
+.\scripts\check-links.ps1
 
 # Windows release binaries
 cargo build --locked --release -p nexrelay
@@ -103,16 +108,27 @@ For changes affecting the protocol or transfer state machine, run the CLI loopba
 1. Branch from `main` using a descriptive branch name (e.g., `fix/clipboard-timeout` or `feat/retry-failed-transfers`).
 2. Keep pull requests focused on a single coherent change.
 3. Update relevant documentation (`README.md`, `docs/`, or `CHANGELOG.md`) when user-facing behavior or workflows change.
-4. Ensure all CI checks in `.github/workflows/ci.yml` pass and complete the pull request checklist.
-5. Use clear, imperative commit messages (e.g., `Add retry support for interrupted transfers`).
+4. Ensure all CI checks in `.github/workflows/ci.yml` pass and complete the pull request checklist (see `.github/PULL_REQUEST_TEMPLATE.md`).
+5. Use clear, imperative commit messages using Conventional Commits (e.g., `fix(transfer): reject oversized frames before staging`).
+
+---
+
+## Release Process
+
+Maintainers ship releases via [`.github/workflows/release.yml`](.github/workflows/release.yml):
+
+1. Update `[workspace.package].version` in `Cargo.toml`, refresh `Cargo.lock`, set matching `versionName` and strictly incremented `versionCode` in `apps/android/app/build.gradle`, and move unreleased notes into a dated heading in `CHANGELOG.md`.
+2. Run `.github/workflows/release.yml` via `workflow_dispatch` with `dry_run=true` to test preflight checks, Windows x64/ARM64 compilation, Android APK signing, Inno Setup packaging, and the silent x64 installer/uninstaller smoke test.
+3. Create and push an annotated `v*.*.*` tag (`git tag -a vX.Y.Z -m "NexRelay X.Y.Z"`). The workflow creates a draft release, downloads and checks `SHA256SUMS.txt`, generates SLSA build provenance attestations, and publishes the release.
+4. For signing keys and binary verification policy, see [docs/code-signing.md](docs/code-signing.md).
 
 ---
 
 ## Reporting Issues & Asking Questions
 
 - **Bugs & Feature Requests:** Open an issue using the structured forms under GitHub Issues. Redact any IPv4 addresses or private identifiers if desired, and never attach invitation QR strings or secret keys.
-- **General Questions & Design Ideas:** Start a thread in [GitHub Discussions](https://github.com/AshishBytes/NexRelay-rs/discussions).
-- **Security Vulnerabilities:** Do not file public issues; follow [SECURITY.md](SECURITY.md).
+- **General Questions & Design Ideas:** Join or start a thread in [GitHub Discussions](https://github.com/AshishBytes/NexRelay-rs/discussions) (also linked from our issue chooser and [website](https://ashishbytes.github.io/NexRelay-rs/)).
+- **Security Vulnerabilities:** Do not file public issues; follow [SECURITY.md](SECURITY.md) or submit a private security advisory.
 
 ## License
 
